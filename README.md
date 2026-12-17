@@ -112,6 +112,12 @@ Terminal to paste its location):
   until you tell it to delete the copies.
 - "How's it going?" during a run: how far along, how many episodes are left and about when it
   will finish.
+
+  ![Example of a progress report, with made-up numbers](docs/progress-example.svg)
+
+  An assistant that can draw shows progress like this (the numbers here are made up); one
+  that can't uses a text bar.
+
 - "Don't do marker work between 6 pm and midnight." Quiet hours; imports are still handled.
 - "Tell me when something goes wrong." Tag runs a command of yours (an email script, a
   notifier) when an import fails or the share or Sonarr/Radarr stay away. Optional daily summary.
