@@ -500,6 +500,27 @@ class Fixture(unittest.TestCase):
         self.assertEqual(json.loads(tag.CONFIG.read_text())["managers"],{"sonarr":"http://127.0.0.1:9"})
         self.assertEqual(self.cli("setup","--done")["still_to_ask"],[])
 
+    def test_upcoming(self):
+        import datetime
+        zone=datetime.timezone(datetime.timedelta(hours=-5))
+        now=datetime.datetime(2026,12,17,9,0,tzinfo=zone)
+        asked=[]
+        def get(name,path):
+            asked.append((name,path))
+            if name=="sonarr":
+                return [{"airDateUtc":"2026-12-19T01:00:00Z","seasonNumber":2,"episodeNumber":8,"title":"Late","hasFile":False,"monitored":True,
+                         "series":{"title":"Example","network":"CBS"}},{"title":"no date"}]
+            return [{"title":"Film","year":2026,"physicalRelease":"2026-12-28T00:00:00Z","inCinemas":"2026-01-01T00:00:00Z","hasFile":True},
+                    {"title":"Old","digitalRelease":"2026-01-01T00:00:00Z"}]
+        with patch.object(tag,"managers",return_value={"sonarr":("u","k"),"radarr":("u","k")}),patch.object(tag,"manager_get",side_effect=get):
+            report=tag.upcoming(31,now)
+        self.assertEqual((report["from"],report["to"]),("2026-12-17","2027-01-16"))
+        self.assertIn("start=2026-12-17T05%3A00%3A00Z",asked[0][1])
+        self.assertEqual(report["tv"],[{"when":"2026-12-18 20:00","day":"Friday","show":"Example","episode":"S02E08","title":"Late",
+                                       "network":"CBS","in_library":False,"monitored":True}])
+        self.assertEqual(report["movies"],[{"movie":"Film","year":2026,"releases":{"disc":"2026-12-27"},"in_library":True,"monitored":False}])
+        self.assertIn("setup_required",tag.upcoming(1,now))
+
     def test_audit_remembers_checked_files(self):
         Image.new("RGB",(40,60)).save(self.title/"poster.jpg")
         (self.title/"movie.nfo").write_text("<movie><title>Test</title></movie>")

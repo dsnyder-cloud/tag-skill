@@ -93,6 +93,51 @@ def manager_imports(since):
     return out
 
 
+def upcoming(days=7, now=None):
+    """What Sonarr and Radarr expect from today (local time) for the given number of days. Read-only."""
+    now = now or datetime.datetime.now().astimezone()
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    end = start + datetime.timedelta(days=max(1, min(int(days), 366)))
+    stamp = lambda d: d.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    when = lambda text: datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00")).astimezone(now.tzinfo)
+    connected = managers()
+    report = {"action": "upcoming", "from": start.strftime("%Y-%m-%d"), "to": (end - datetime.timedelta(days=1)).strftime("%Y-%m-%d"),
+              "note": "Only titles that are in Sonarr or Radarr. Times are this computer's local time."}
+    query = urllib.parse.urlencode({"start": stamp(start), "end": stamp(end)})
+    if "sonarr" in connected:
+        rows = []
+        for x in manager_get("sonarr", "/api/v3/calendar?" + query + "&includeSeries=true"):
+            try:
+                at = when(x["airDateUtc"])
+            except (KeyError, ValueError):
+                continue
+            if not start <= at < end:
+                continue
+            series = x.get("series") or {}
+            rows.append({"when": at.strftime("%Y-%m-%d %H:%M"), "day": at.strftime("%A"), "show": series.get("title"),
+                         "episode": "S%02dE%02d" % (x.get("seasonNumber") or 0, x.get("episodeNumber") or 0), "title": x.get("title"),
+                         "network": series.get("network"), "in_library": bool(x.get("hasFile")), "monitored": bool(x.get("monitored"))})
+        report["tv"] = sorted(rows, key=lambda r: r["when"])
+    if "radarr" in connected:
+        rows = []
+        for x in manager_get("radarr", "/api/v3/calendar?" + query):
+            dates = {}
+            for label, field in (("cinemas", "inCinemas"), ("digital", "digitalRelease"), ("disc", "physicalRelease")):
+                try:
+                    day = when(x[field])
+                except (KeyError, ValueError):
+                    continue
+                if start <= day < end:
+                    dates[label] = day.strftime("%Y-%m-%d")
+            if dates:
+                rows.append({"movie": x.get("title"), "year": x.get("year"), "releases": dates,
+                             "in_library": bool(x.get("hasFile")), "monitored": bool(x.get("monitored"))})
+        report["movies"] = sorted(rows, key=lambda r: min(r["releases"].values()))
+    if not connected:
+        report["setup_required"] = "Connect Sonarr or Radarr first: ./run managers"
+    return report
+
+
 def managers_report():
     config = saved().get("managers") or {}
     keys = os.environ.get("TAG_KEYS_DIR") or ""
@@ -1007,7 +1052,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
@@ -1020,6 +1065,7 @@ def main():
     parser.add_argument("--sonarr",help="With managers: Sonarr's address, such as http://192.168.1.10:8989, or off")
     parser.add_argument("--radarr",help="With managers: Radarr's address, or off")
     parser.add_argument("--port",type=int,default=listen.PORT,help="With listen: the port to listen on")
+    parser.add_argument("--days",type=int,help="With upcoming: how many days from today, 1 for today only. Default 7")
     parser.add_argument("--done",action="store_true",help="With setup: the first-run questions have all been asked")
     parser.add_argument("--kind",action="append",choices=tuple(REMOVE_KINDS),help="With remove: what to remove. Repeat for more")
     parser.add_argument("--confirm",action="store_true",help="With remove: really delete. Without it the files are only listed")
@@ -1033,6 +1079,10 @@ def main():
     config=json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
     if args.mode in ("progress","stop"):
         parser.error(args.mode+" takes no options")
+    if args.mode=="upcoming":
+        return upcoming(args.days or 7)
+    if args.days is not None:
+        parser.error("--days belongs to upcoming")
     if args.mode in ("managers","listen","setup"):
         if roots or args.target or args.source or args.default or args.fast or args.folder or args.save or args.kind or args.confirm or args.off or args.on:
             parser.error(args.mode+" does not take those options")
@@ -1165,7 +1215,7 @@ if __name__=="__main__":
         (STATE/"stop-request").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
         print(json.dumps({"stop":"requested","note":"The run ends after the title it is working on"},indent=2))
         sys.exit(0)
-    if sys.argv[1:2] in (["managers"],["listen"],["setup"]) or sys.argv[1:] in (["settings"],["doctor"]):  # they need no library lock, so they answer during a run too
+    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"]) or sys.argv[1:] in (["settings"],["doctor"]):  # they need no library lock, so they answer during a run too
         try:
             print(json.dumps(main(),ensure_ascii=False,indent=2))
         except (ValueError,OSError,e.TagError) as err:
