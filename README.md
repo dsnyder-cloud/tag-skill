@@ -1,18 +1,34 @@
 # Tag skill
 
-A skill for AI assistants. It keeps a movie and TV library on your Mac or network drive tidy
-when you ask in plain words. For every movie, show and episode it adds what is missing:
+A skill for AI assistants that looks after a movie and TV library on your Mac or network drive
+when you ask in plain words. It has several parts, and **you use only the ones you want**.
 
-- **Details** (Kodi-style `.nfo` files): plot, cast, ratings, trailer links
-- **Posters and backgrounds** (`poster.jpg`, `fanart.jpg`), season posters and episode pictures
-- **Clear logos** (`clearlogo.png`), with a check that the lettering really is that title
-- **Intro and credit markers** for TV episodes (`.edl` files), found by listening to the
-  episodes and reading the title and credit frames on your Mac
-- **Thumbnails for other video folders:** a small hidden 16:9 picture beside each video
+| Part | What it does | Needs |
+|---|---|---|
+| **Fill in what's missing** | Details (`.nfo`), posters, backgrounds, banners, season posters, episode pictures and clear logos for every movie, show and episode | Three free keys |
+| **Intro and credit markers** | `.edl` files for TV episodes, found by listening to the episodes and reading the title and credit frames on your Mac | Nothing extra |
+| **Thumbnails for other videos** | A small hidden 16:9 picture beside each video in folders of home videos or clips | Nothing extra |
+| **Housekeeping** | A health check of the folders, tidying files left behind when a video is replaced, and removing a whole kind of file | Nothing extra |
+| **Sonarr, Radarr and SABnzbd** | Answers about your library, what's on, what's downloading and what's new; adding a title; running Tag by itself when something is imported | Those apps and their keys |
 
-Tag only adds what is missing. It never replaces a file you already have, never changes or
-uploads your videos, and nothing runs in the background: it works when you ask and then stops.
-The files use the names Kodi, Jellyfin, Emby and Plex (with local assets) understand.
+**You don't have to use all of it.** Tell the assistant what you don't need and Tag leaves it
+alone. Some examples:
+
+- Only want questions answered from Sonarr and Radarr, and no files added to your library?
+  Connect them and skip the folders and the three keys.
+- Only want artwork and details, and don't use Sonarr or Radarr? Skip that part; nothing else
+  depends on it.
+- Want details and backgrounds but no posters or banners? Say "don't fill posters or banners"
+  once. Each kind of file has its own switch.
+- Only want thumbnails for a folder of clips? That works by itself, with no keys at all.
+
+The first time you use it, the assistant asks which parts you want and sets up only those.
+
+When Tag adds files it only adds what is missing. It never replaces a file you already have and
+never changes or uploads your videos. Anything that deletes or changes something (removing a
+kind of file, tidying, adding a title to Sonarr or Radarr) is listed first and done only after
+you say yes. Nothing runs in the background unless you turn on the optional listener. The files
+use the names Kodi, Jellyfin, Emby and Plex (with local assets) understand.
 
 This is the assistant-driven sibling of [Tag](https://github.com/dsnyder-cloud/tag), the
 self-hosted app with a web page. You don't need the app to use the skill.
@@ -25,7 +41,8 @@ self-hosted app with a web page. You don't need the app to use the skill.
   - **Claude Code** (in the Terminal, or the Code tab of the Claude desktop app)
   - **Codex** (OpenAI's coding assistant)
 - About 1 GB of free space for the skill's own tools.
-- **Free keys** from the three services Tag gets its information from (step 4 below).
+- **Free keys** from the three services Tag gets its information from (step 4 below). Only
+  needed if you want details and artwork filled in.
 - A library with **one folder per movie** and, for shows, **one folder per show** with
   `Season 1`, `Season 2`… folders inside and episode files named like `S01E02` or `1x02`.
 
@@ -57,7 +74,7 @@ self-hosted app with a web page. You don't need the app to use the skill.
    Mac; don't paste them into a chat.
 
 5. **Start a new chat** in your AI assistant and say "set up tag". The first time, it asks you
-   a few questions and saves your answers: where your movies and TV shows are, what a plain
+   a few questions and saves your answers: which parts you want, where your movies and TV shows are, what a plain
    "run tag" should do, which kinds of file you want (everything is on unless you say
    otherwise), whether you have other video folders that should get thumbnails, and whether
    you use Sonarr or Radarr. It also checks that the tools and your three keys are found.
@@ -84,6 +101,12 @@ Terminal to paste its location):
 - "Remove all banners." Tag lists how many files it found and deletes them only after you say
   yes. It works for banners, backgrounds, posters, season posters, logos, episode pictures,
   NFO files, markers and video thumbnails, and never touches your videos.
+- "Run a tag health check." Looks for empty or tiny videos, folders with no video, leftover
+  samples, episodes in the wrong season folder, duplicate titles and files left behind by a
+  replaced video. It only reports.
+- "Tidy up my library." When a video is replaced by a better copy, its old details, picture
+  and markers are left behind under the old name. Tag lists them, and after your yes moves
+  the details and picture to the new video and deletes what belongs to nothing.
 
 Good to know:
 
@@ -95,26 +118,40 @@ Good to know:
 - **Don't scan a folder that is still downloading.** Files less than a minute old are left for
   the next run.
 
-## Sonarr and Radarr (optional)
+## Sonarr, Radarr and SABnzbd (optional)
 
-If you use Sonarr or Radarr, Tag can connect to them. It only reads from them:
+If you use any of these, Tag can connect to them. You can use this part without the rest, or
+the rest without this part. With it you can ask:
 
-- It uses the database ID they already hold for each title, so a folder is matched exactly
-  instead of by its name.
-- You can ask "what's on TV today?" or "what movies come out in the next month?" and get the
-  schedule Sonarr and Radarr hold for your shows and movies.
-- You can ask "what's downloading?" or "did anything fail this week?". If you also use
-  SABnzbd, connect it the same way (`sabnzbd_api_key`) for its speed, queue and totals.
+- "What's on TV today?" or "what movies come out in the next month?"
+- "What's downloading?", "what came in yesterday?", "did anything fail this week?"
+- "How big is my library?", "what do I have in 4K?", "which shows are missing episodes?",
+  "what takes the most space?", "what did I add this month?"
+- "Which movie series have I started but not finished?"
+- "Which movies and shows have no English subtitles?" (a report; Tag doesn't fetch subtitles)
+- "What's new this week?" What arrived, and what Tag added or removed.
+- "Add Severance." Tag looks it up, shows you the matches and what it would do, and adds it
+  only after you say yes. The same goes for "search for the missing episodes of …".
+
+It also makes Tag better at its main job:
+
+- It uses the database ID Sonarr and Radarr already hold for each title, so a folder is
+  matched exactly instead of by its name.
 - It can run by itself when something new is imported. A small listener on your Mac waits for
   Sonarr and Radarr to say a file arrived, then runs Tag on just that movie or show. If your
   Mac was off or asleep, it asks them what it missed and catches up.
 
-Tell your assistant "connect tag to Sonarr and Radarr" and it walks you through it: the two
-addresses, an API key from each (saved in the `keys` folder as `sonarr_api_key` and
-`radarr_api_key`), `./listener-mac.sh install` to keep the listener running, and a Webhook
-connection in each app's Settings › Connect. `./listener-mac.sh remove` takes the listener
-away again. Anyone on your home network who knows the webhook address can ask Tag to look at a
-folder in your library, and nothing more; the address contains a long random secret.
+Tag reads from these apps. The one exception is adding a title or starting a search, which
+happens only when you ask for it and confirm. It never changes their settings, and it never
+pauses, deletes or retries a download.
+
+Tell your assistant "connect tag to Sonarr and Radarr" and it walks you through it: the
+addresses, an API key from each (saved in the `keys` folder as `sonarr_api_key`,
+`radarr_api_key` and `sabnzbd_api_key`), and, if you want the listener,
+`./listener-mac.sh install` and a Webhook connection in each app's Settings › Connect.
+`./listener-mac.sh remove` takes the listener away again. Anyone on your home network who knows
+the webhook address can ask Tag to look at a folder in your library, and nothing more; the
+address contains a long random secret.
 
 ## Other AI assistants
 

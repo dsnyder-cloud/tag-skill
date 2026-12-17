@@ -1,6 +1,6 @@
 ---
 name: tag
-description: Run Dave's standalone Tag media library skill for movie and TV metadata, artwork, clear logos and intro or credit markers. Use for /tag (audit, fill, complete, markers, logos, enrich, thumbs, kinds, remove, managers, upcoming, downloads, setup, progress, stop, settings, doctor) and explicit Tag media library requests. Excludes Git tags and editing or deploying the Synology Tag application.
+description: Run Dave's standalone Tag media library skill for movie and TV metadata, artwork, clear logos and intro or credit markers. Use for /tag (audit, fill, complete, markers, logos, enrich, thumbs, kinds, remove, managers, upcoming, downloads, health, tidy, library, news, request, setup, progress, stop, settings, doctor) and explicit Tag media library requests. Excludes Git tags and editing or deploying the Synology Tag application.
 ---
 
 This is a discovery stub. The installation lives on the external drive and is shared with Codex; nothing is copied here.
@@ -15,6 +15,7 @@ This is a discovery stub. The installation lives on the external drive and is sh
    - First use, setup_required or "go through the settings": launcher setup, then the interview in "First run: ask, don't guess". Dave's copy is already set up (interviewed).
    - /tag upcoming, or "what's on TV today / this week", "what movies are coming out": launcher upcoming --days N (1 = today, 31 = a month); answer from its list.
    - /tag downloads, or "what's downloading", "what came in", "did anything fail": launcher downloads --days N; answer from its lists. Reading only.
+   - /tag health (read-only check), /tag tidy (left-behind files: list, then --confirm after Dave's yes), /tag library --about … (library questions), /tag news (what's new), /tag request (look up; add or search only with --confirm after Dave's yes). See "Housekeeping and questions".
    - /tag managers: Sonarr/Radarr connection (read-only) and the listener's state. The listener runs on this Mac as the launchd agent cloud.tag-skill.listener (listener-mac.sh); see "Sonarr, Radarr and the listener".
    - /tag kinds ("don't fill banners from now on"): launcher kinds --off <kind> / --on <kind>; plain kinds shows the choices. See "Choosing what Tag fills".
    - /tag remove ("remove all banners"): launcher remove --kind <kind>, list first, then --confirm only after Dave says yes to the counts. See "Removing a kind of file" in the shared SKILL.md.

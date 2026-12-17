@@ -32,6 +32,7 @@ This is a pointer. The skill is installed in "$here".
 2. Arguments after the skill's name go to the launcher unchanged. With no arguments, run the launcher with no arguments: it uses the saved action and folders. If it answers setup_required, ask which movie and/or TV folders to use and which action to save; never guess them.
 3. If the person asks how a run is going, run the launcher's progress command and answer in plain words. It never stops or disturbs a run. To end a run early, use the launcher's stop command: the run finishes the title it is on and stops cleanly.
 5. Choosing what gets filled ("don't fill banners from now on"): the launcher's kinds command with --off or --on for the kinds the person named.
+8. Health checks, tidying, library questions, what's new and adding a title: see "Housekeeping and questions" in tag/SKILL.md. Anything that changes or deletes is listed first and done only after the person's yes.
 7. First use: run the launcher's setup command and ask the person the first-run questions in tag/SKILL.md (folders, what to fill, keys, other video folders, Sonarr and Radarr) before doing anything else.
 6. Removing files ("remove all banners"): run the launcher's remove command without --confirm first, report the counts, and add --confirm only after a clear yes.
 4. If doctor shows a key as not available, explain that the free provider keys go in "$here/keys" (see README.md) and never ask for a key in chat.

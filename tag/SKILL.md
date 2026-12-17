@@ -5,12 +5,13 @@ description: Maintain movie and television library metadata, artwork, clear logo
 
 # Tag
 
-Run the repository's `./run` launcher from the directory above this skill. Use absolute quoted paths, including for one-time roots. Read `./run settings` for saved choices. The launcher runs once. It never starts a server or a schedule.
+Run the repository's `./run` launcher from the directory above this skill. Use absolute quoted paths, including for one-time roots. Read `./run settings` for saved choices. Every action runs once and ends, except the optional `listen` action (see "Sonarr, Radarr and the listener"); Tag never sets up a schedule.
 
 ## First run: ask, don't guess
 
 Run `./run setup` when the skill is used for the first time, when any command answers setup_required, or when the person asks to go through the settings again. It changes nothing: it shows what is saved, which keys are found and, in still_to_ask, the topics not settled yet. While interviewed is false, interview the person before any action. Ask one topic at a time in plain words (use the client's question card if it has one), give the usual choice first, and never fill in an answer from examples, earlier chats, another application or what the folders look like. Save each answer as soon as it is given.
 
+0. Which parts. Tag's parts are independent: filling details and artwork, intro and credit markers, thumbnails for other video folders, housekeeping, and the Sonarr/Radarr/SABnzbd connection. Ask which the person wants and skip the questions for the rest (no folders or provider keys are needed for someone who only wants answers from Sonarr and Radarr; no keys for someone who only wants thumbnails). Someone who wants no files added at all gets every kind turned off with `./run kinds --off …`.
 1. Folders. Which folder holds the movie folders, and which holds the TV show folders (either or both)? Full paths; a network drive must be connected.
 2. Default action. What a bare `$tag` should do. Suggest complete (details, artwork, logos, then markers) and mention audit, which only looks. Save 1 and 2 with `./run configure --movies … --tv … --default …`.
 3. What to fill. Name the kinds (details/NFO, posters, backgrounds, banners, season posters, clear logos, episode pictures, intro and credit markers). Everything is on unless they turn something off: `./run kinds --off …`.
@@ -59,7 +60,7 @@ Everything is on by default. `./run kinds` shows each kind and whether Tag fills
 
 ## Sonarr, Radarr and the listener
 
-Connecting is optional. `./run managers` shows the saved addresses, whether each key file is found and whether each one answers; `--sonarr <address>` and `--radarr <address>` save an address and `off` forgets it. Tag only reads from them: each title's database ID (so a folder is matched exactly instead of by its name) and the list of recent imports. It never changes anything in Sonarr or Radarr.
+Connecting is optional. `./run managers` shows the saved addresses, whether each key file is found and whether each one answers; `--sonarr <address>` and `--radarr <address>` save an address and `off` forgets it. Tag reads from them: each title's database ID (so a folder is matched exactly instead of by its name) and the list of recent imports. The only thing that changes anything there is `./run request`, with the person's yes.
 
 `./run listen` is the one part of Tag that keeps running. It waits for Sonarr and Radarr to say a file was imported, waits a minute and a half for the file to settle, and runs `complete` on that one title. Imports that arrive while another run is going, or while the media drive is away, wait in a queue that survives a restart. Once an hour, on start and after the computer wakes, it asks Sonarr and Radarr what was imported since it last looked, so nothing is missed while it was off. A missing clear logo that has to be generated still waits for the next ordinary run with an assistant.
 
@@ -71,6 +72,14 @@ Setting it up, only when the person asks for it:
 1. On a Mac, `./listener-mac.sh install` starts the listener at login and keeps it running (`remove` takes it away, `status` shows it). macOS may ask once whether Python may read the external or network drive; the person answers that themselves.
 2. In Sonarr and in Radarr: Settings › Connect › add Webhook, with On File Import and On File Upgrade ticked, method POST, and the address `http://<this computer's address>:8793/tag/<the line in webhook_token in keys_folder>`. The token is a secret: do not show it in the chat. Add the connection for the person only with their clear OK, since it changes a setting in their Sonarr and Radarr; the Test button there should succeed.
 3. `./run progress` and `./run managers` show the listener: running or not, what it is working on, what is waiting and why, and its last few lines.
+
+## Housekeeping and questions
+
+- `./run health` looks through the saved libraries and changes nothing: empty and very small videos, folders with no video, movie folders with several videos, samples and trailers, episodes in the wrong season folder, files holding several episodes, possible duplicate titles, unfinished temporary files, files left behind by a replaced video, and, with Sonarr or Radarr connected, titles they have that have no folder and folders they do not know. It does not open the videos. Report the counts and a few examples in plain words.
+- `./run tidy` lists the details, pictures and markers left behind when a video was replaced or deleted (a sidecar whose video is gone). carry_over files would be renamed to the video that replaced theirs (same episode, or the movie folder's only video); remove files belong to no video, or are markers (which are timed to one copy, so they are made again). Nothing changes without `--confirm`, and only after the person says yes to the counts; `--target` limits it to one title. `./run tidy --auto on` lets the listener tidy a title by itself before filling it after an import; turn it on only if the person asks for that.
+- `./run library --about summary|4k|incomplete|recent|largest|collections|subtitles` answers questions about what the person owns, from what Sonarr and Radarr know (they must be connected). recent takes `--days` (default 30); subtitles takes `--language` (three letters, default eng) and counts subtitles inside the video and subtitle files beside it. Tag does not fetch subtitles.
+- `./run news --days N` (default 7) is "what's new": what arrived, what Tag made, removed or tidied, and what the listener is doing.
+- `./run request` is the only action that changes anything in Sonarr or Radarr. `--find "name" --type movie|show` only looks up and lists matches with their numbers. `--tmdb N` (movie) or `--tvdb N` (show) without `--confirm` shows what would be added, where and with which quality profile (`--profile` picks another); with `--search` it is a search for what is missing of a title already there. Add `--confirm` only after the person has seen exactly that and said yes, once per title. Never add or search on your own initiative, and never as a guess between several matches.
 
 ## Removing a kind of file
 

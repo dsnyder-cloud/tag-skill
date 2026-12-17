@@ -185,11 +185,15 @@ def token(keys_dir, state):
     return value
 
 
-def run_tag(launcher):
+def run_tag(launcher, tidy_first=lambda: False):
     def run(folder):
         if not Path(folder).is_dir():
             return "later", "the folder is not there (is the media share connected?)"
         try:
+            if tidy_first():   # files left behind by the video this import replaced
+                tidied = subprocess.run([str(launcher), "tidy", "--target", folder, "--confirm"], capture_output=True, text=True, timeout=3600)
+                if "Resource temporarily unavailable" in tidied.stderr:
+                    return "later", "busy"
             done = subprocess.run([str(launcher), "complete", "--target", folder], capture_output=True, text=True, timeout=12 * 3600)
         except subprocess.TimeoutExpired:
             return "failed", "took too long"
@@ -227,11 +231,11 @@ def status(state):
             "queue": sorted(data.get("queue") or {}), "recent": (data.get("log") or [])[-8:]}
 
 
-def serve(state, roots, launcher, imports, keys_dir, port=PORT):
+def serve(state, roots, launcher, imports, keys_dir, port=PORT, tidy_first=lambda: False):
     state = Path(state)
     with (state / "lock-listen").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)   # one listener only
-        listener = Listener(state, roots, run_tag(launcher), imports)
+        listener = Listener(state, roots, run_tag(launcher, tidy_first), imports)
         server = http.server.ThreadingHTTPServer(("0.0.0.0", port), listener.handler(token(keys_dir, state)))
         with listener.lock:
             listener.data["port"] = port

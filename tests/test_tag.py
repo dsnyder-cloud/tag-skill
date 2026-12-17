@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import time
 from pathlib import Path
 import subprocess
 import sys
@@ -545,6 +546,89 @@ class Fixture(unittest.TestCase):
         with patch.object(tag,"sabnzbd",return_value=("u","k")),self.assertRaises(ValueError):
             tag.sabnzbd_get("pause")
         self.assertIn("setup_required",tag.downloads(1,now))
+
+    def test_tidy_and_health(self):
+        import more
+        old=time.time()-600
+        def make(path,data=b"x"*10):
+            path.write_bytes(data)
+            os.utime(path,(old,old))
+            return path
+        new=make(self.season/"Example - S01E01 - Pilot WEBDL-2160p.mkv")
+        stale="Example - S01E01 - Pilot HDTV-720p"
+        gone="Example - S01E02 - Gone HDTV-720p"
+        for name in (stale+".nfo",stale+"-thumb.jpg",stale+".edl",gone+".nfo",gone+".edl","notes.txt","season.nfo"):
+            make(self.season/name)
+        make(self.season/(new.stem+".edl"))
+        os.utime(self.video,(old,old))
+        make(self.title/"Film.nfo")
+        make(self.title/"Old Film.nfo")
+        make(self.title/"Old Film.edl")
+        make(self.title/"Film sample.mkv")
+        (self.movies/"Empty (2001)").mkdir()
+        make(self.season/"Example - S02E01 - Wrong.mkv",b"")
+        listed=more.tidy(tag,self.roots)
+        self.assertEqual((listed["carry_over"],listed["remove"],listed["done"]),(2,5,0),listed)
+        self.assertTrue((self.season/(stale+".nfo")).exists())
+        done=more.tidy(tag,self.roots,confirm=True)
+        self.assertEqual((done["done"],done["failed"]),(7,[]),done)
+        names=sorted(p.name for p in self.season.iterdir())
+        self.assertEqual(names,sorted([new.name,new.stem+".nfo",new.stem+"-thumb.jpg",new.stem+".edl","notes.txt","season.nfo","Example - S02E01 - Wrong.mkv"]))
+        self.assertEqual(sorted(p.name for p in self.title.iterdir()),["Film sample.mkv","Film.mkv","Film.nfo"])
+        self.assertEqual(more.tidy(tag,self.roots)["summary"]["found"],0)
+        report=more.health(tag,self.roots)["findings"]
+        self.assertEqual({k:v["count"] for k,v in report.items() if v["count"]},
+                         {"empty_videos":1,"very_small_videos":2,"folders_without_videos":1,"samples_and_trailers":1,"episodes_in_the_wrong_season_folder":1})
+
+    def test_library_news_and_request(self):
+        import more
+        movies=[{"title":"Dune","year":2021,"tmdbId":1,"hasFile":True,"monitored":True,"sizeOnDisk":3e9,"path":"/m/Test (2000)","qualityProfileId":5,
+                 "movieFile":{"relativePath":"Film.mkv","size":3e9,"dateAdded":"2026-12-16T00:00:00Z","quality":{"quality":{"resolution":2160}},
+                              "mediaInfo":{"subtitles":"","videoDynamicRangeType":"HDR10"}}},
+                {"title":"Wanted","year":2026,"tmdbId":3,"hasFile":False,"monitored":True,"isAvailable":True,"qualityProfileId":5}]
+        shows=[{"id":7,"title":"Example","ended":False,"path":"/t/Example","qualityProfileId":5,"statistics":{"episodeFileCount":1,"episodeCount":3,"sizeOnDisk":1e9}}]
+        files=[{"relativePath":"Season 1/Example S01E01.mkv","quality":{"quality":{"resolution":1080}},"mediaInfo":{"subtitles":"spa"}}]
+        posted=[]
+        def get(name,path):
+            if "lookup" in path:
+                return [{"title":"Dune","year":2021,"tmdbId":1,"id":10},{"title":"Dune Two","year":2024,"tmdbId":2}] if name=="radarr" else [{"title":"New Show","year":2022,"tvdbId":9}]
+            if "qualityprofile" in path: return [{"id":5,"name":"Best"},{"id":8,"name":"4K Only"}]
+            if "rootfolder" in path: return [{"path":"/data"}]
+            if "episodefile" in path: return files
+            if "collection" in path: return [{"title":"Dune Collection","movies":[{"tmdbId":1,"title":"Dune","year":2021},{"tmdbId":2,"title":"Dune Two","year":2024,"status":"released"}]}]
+            return movies if name=="radarr" else shows
+        connected={"sonarr":("u","k"),"radarr":("u","k")}
+        with patch.object(tag,"managers",return_value=connected),patch.object(tag,"manager_get",side_effect=get), \
+             patch.object(tag,"manager_imports",return_value=[("tv","/t/Example",time.time())]), \
+             patch.object(more,"manager_post",side_effect=lambda t,name,path,body:posted.append((name,path,body)) or {"title":body.get("title"),"path":"/data/x","name":body.get("name")}):
+            ask=lambda about,**k:more.library(tag,about,roots=self.roots,**k)
+            self.assertEqual((ask("summary")["movies"],ask("summary")["movies_in_4k"],ask("summary")["episodes"]),(1,1,1))
+            self.assertEqual(ask("4k")["movies"][0]["hdr"],"HDR10")
+            self.assertEqual((ask("incomplete")["shows"][0]["missing"],ask("incomplete")["movies"][0]["movie"]),(2,"Wanted"))
+            self.assertEqual(ask("collections")["collections"][0]["missing"][0]["movie"],"Dune Two")
+            self.assertEqual(ask("largest")["largest"][0]["title"],"Dune")
+            self.assertEqual(ask("recent",days=30)["shows"],[{"show":"Example","episodes_imported":1}])
+            subs=ask("subtitles")
+            self.assertEqual((len(subs["movies_without"]),subs["shows_without"][0]["episodes_without"]),(1,1))
+            (self.title/"Film.en.srt").write_text("1")
+            self.assertEqual(ask("subtitles")["movies_without"],[])
+            self.assertEqual(ask("subtitles",language="spa")["shows_without"],[])
+            (tag.STATE/"journal.log").write_text("%d\t/tv/Example/Season 1/a.edl\n%d\t/tv/Example/fanart.jpg\n1\t/old/x.nfo\n"%(time.time(),time.time()))
+            told=more.news(tag,7)
+            self.assertEqual((told["tag_made"]["files"],told["tag_made"]["by_kind"],told["arrived"]["shows"]),(2,{"markers":1,"artwork":1},[{"show":"Example","episodes":1}]))
+            found=more.request(tag,find="dune",kind="movie")
+            self.assertEqual([(m["title"],m["already_there"]) for m in found["matches"]],[("Dune",True),("Dune Two",False)])
+            self.assertEqual(self.cli("request","--find","dune","--type","movie","--confirm")["confirmed"],False)
+            plan=more.request(tag,tmdb=2)
+            self.assertEqual((plan["would_use"]["quality_profile"],posted),("Best",[]))
+            more.request(tag,tmdb=2,profile="4k only",confirm=True)
+            self.assertEqual((posted[0][0],posted[0][1],posted[0][2]["qualityProfileId"],posted[0][2]["rootFolderPath"]),("radarr","/api/v3/movie",8,"/data"))
+            self.assertIn("Already there",more.request(tag,tmdb=1,confirm=True)["note"])
+            more.request(tag,tmdb=1,search=True,confirm=True)
+            self.assertEqual(posted[1][2],{"name":"MoviesSearch","movieIds":[10]})
+            more.request(tag,tvdb=9,confirm=True)
+            self.assertEqual((posted[2][1],posted[2][2]["addOptions"]["monitor"]),("/api/v3/series","all"))
+            self.assertEqual(len(posted),3)
 
     def test_audit_remembers_checked_files(self):
         Image.new("RGB",(40,60)).save(self.title/"poster.jpg")

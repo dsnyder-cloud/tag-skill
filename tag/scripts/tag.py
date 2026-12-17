@@ -21,6 +21,7 @@ from xml.etree import ElementTree as ET
 from PIL import Image
 import engine as e
 import listen
+import more
 import visual
 
 BASE = Path(__file__).resolve().parents[2]
@@ -697,6 +698,8 @@ class Progress:
             try:
                 with self.log.open("a") as log:
                     log.write("".join(line+"\n" for line in lines))
+                with (STATE/"journal.log").open("a") as journal:  # everything Tag ever made, for the news action
+                    journal.write("".join("%d\t%s\n"%(time.time(),line) for line in lines))
             except OSError:
                 pass
         self.write(force=bool(row["created"]))
@@ -1139,7 +1142,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
@@ -1154,6 +1157,15 @@ def main():
     parser.add_argument("--sabnzbd",help="With managers: SABnzbd's address, or off")
     parser.add_argument("--port",type=int,default=listen.PORT,help="With listen: the port to listen on")
     parser.add_argument("--days",type=int,help="With upcoming: days from today, 1 for today only (default 7). With downloads: days back (default 2)")
+    parser.add_argument("--auto",choices=("on","off"),help="With tidy: also tidy a title by itself when the listener handles an import")
+    parser.add_argument("--about",choices=("summary","4k","incomplete","recent","largest","collections","subtitles"),help="With library: the question")
+    parser.add_argument("--language",default="eng",help="With library --about subtitles: three-letter language, default eng")
+    parser.add_argument("--find",help="With request: a name to look up")
+    parser.add_argument("--type",choices=("movie","show"),help="With request --find: movie or show")
+    parser.add_argument("--tmdb",type=int,help="With request: the movie's TMDB number")
+    parser.add_argument("--tvdb",type=int,help="With request: the show's TVDB number")
+    parser.add_argument("--profile",help="With request: the quality profile's name, if not the usual one")
+    parser.add_argument("--search",action="store_true",help="With request: search for what is missing of a title that is already there")
     parser.add_argument("--done",action="store_true",help="With setup: the first-run questions have all been asked")
     parser.add_argument("--kind",action="append",choices=tuple(REMOVE_KINDS),help="With remove: what to remove. Repeat for more")
     parser.add_argument("--confirm",action="store_true",help="With remove: really delete. Without it the files are only listed")
@@ -1167,12 +1179,36 @@ def main():
     config=json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
     if args.mode in ("progress","stop"):
         parser.error(args.mode+" takes no options")
+    this=sys.modules[__name__]
+    if args.mode=="tidy":
+        if args.auto:
+            save_config({**config,"auto_tidy":args.auto=="on"})
+            return {"auto_tidy":args.auto=="on","note":"When on, the listener tidies a title's left-behind files before it fills it"}
+        library=roots or config.get("roots")
+        if not library:
+            return {"setup_required":True,"paths":"Movie and/or TV parent folders"}
+        return more.tidy(this,library,args.target,args.confirm)
+    if args.mode=="health":
+        library=roots or config.get("roots")
+        if not library:
+            return {"setup_required":True,"paths":"Movie and/or TV parent folders"}
+        return more.health(this,library)
+    if args.mode=="library":
+        return more.library(this,args.about or "summary",args.days or 30,args.language.lower(),config.get("roots") or {})
+    if args.mode=="news":
+        return more.news(this,args.days or 7)
+    if args.mode=="request":
+        if bool(args.tmdb)+bool(args.tvdb)+bool(args.find)!=1 or (args.find and not args.type):
+            parser.error("request needs one of: --find NAME with --type movie|show, --tmdb NUMBER, --tvdb NUMBER")
+        return more.request(this,args.find,args.type,args.tmdb,args.tvdb,args.profile,args.search,args.confirm and not args.find)
+    if args.auto or args.about or args.find or args.type or args.tmdb or args.tvdb or args.profile or args.search:
+        parser.error("Those options belong to tidy, library or request")
     if args.mode=="upcoming":
         return upcoming(args.days or 7)
     if args.mode=="downloads":
         return downloads(args.days or 2)
     if args.days is not None:
-        parser.error("--days belongs to upcoming and downloads")
+        parser.error("--days belongs to upcoming, downloads, library and news")
     if args.mode in ("managers","listen","setup"):
         if roots or args.target or args.source or args.default or args.fast or args.folder or args.save or args.kind or args.confirm or args.off or args.on:
             parser.error(args.mode+" does not take those options")
@@ -1195,7 +1231,8 @@ def main():
                     "note":"Tag only reads from Sonarr, Radarr and SABnzbd. Each key goes in its key_file, one line, never in chat."}
         if not config.get("roots"):
             return {"setup_required":True,"paths":"Movie and/or TV parent folders"}
-        listen.serve(STATE,lambda:saved().get("roots") or {},BASE/"run",manager_imports,os.environ.get("TAG_KEYS_DIR"),args.port)
+        listen.serve(STATE,lambda:saved().get("roots") or {},BASE/"run",manager_imports,os.environ.get("TAG_KEYS_DIR"),args.port,
+                     tidy_first=lambda:bool(saved().get("auto_tidy")))
         return {"listener":"stopped"}
     if args.sonarr or args.radarr or args.sabnzbd or args.done:
         parser.error("--sonarr, --radarr and --sabnzbd belong to managers, --done to setup")
@@ -1250,7 +1287,7 @@ def main():
         if not roots or not args.default or args.target or args.source:
             parser.error("Supply all desired roots and --default together")
         check_roots(roots)
-        config={**{k:v for k,v in config.items() if k in ("thumb_folders","skip","managers","interviewed")},"roots":roots,"default":args.default}
+        config={**{k:v for k,v in config.items() if k in ("thumb_folders","skip","managers","interviewed","auto_tidy")},"roots":roots,"default":args.default}
         temp=CONFIG.with_suffix(".new")
         temp.write_text(json.dumps(config,indent=2)+"\n")
         temp.replace(CONFIG)
@@ -1305,7 +1342,7 @@ if __name__=="__main__":
         (STATE/"stop-request").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
         print(json.dumps({"stop":"requested","note":"The run ends after the title it is working on"},indent=2))
         sys.exit(0)
-    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"]) or sys.argv[1:] in (["settings"],["doctor"]):  # they need no library lock, so they answer during a run too
+    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"],["health"],["library"],["news"],["request"]) or sys.argv[1:] in (["settings"],["doctor"]):  # they need no library lock, so they answer during a run too
         try:
             print(json.dumps(main(),ensure_ascii=False,indent=2))
         except (ValueError,OSError,e.TagError) as err:
