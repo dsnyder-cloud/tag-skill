@@ -1235,6 +1235,12 @@ def folder_known(cache,folder):
         if stored and stored.get("active",True):
             cache["new"][place]=record
             return {**record["entry"],**{k:stored[k] for k in record["entry"] if k in stored}}
+        # A title that arrived since the folder memory was last saved (a full run saves it; a one-title run does not)
+        # is taken from Tag's own record of it, so each new import is not read again for every other import.
+        stored=cache["places"].get(place)
+        keys=cache["shape"].get(stored.get("media_type")) if stored else None
+        if keys and stored.get("active",True) and all(k in stored for k in keys):
+            return {k:stored[k] for k in keys}
     return _folder_known(cache,folder)
 
 
@@ -1292,7 +1298,13 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
         app.folder_cache={"old":old,"new":{"__skip":sorted(app.skip)},"hits":set()}
         app.db.execute("PRAGMA busy_timeout=120000")   # a priority run and a full run share this database
         if target and mode!="install-logo" and Path(target).is_dir():
-            app.folder_cache.update(only=str(Path(target).absolute()),stored={m["id"]:m for m in app._all()})
+            rows=app._all()
+            shape={}
+            for record in old.values():
+                if isinstance(record,dict) and isinstance(record.get("entry"),dict):
+                    shape.setdefault(record["entry"].get("media_type"),list(record["entry"]))
+            app.folder_cache.update(only=str(Path(target).absolute()),stored={m["id"]:m for m in rows},shape=shape,
+                                    places={str(Path(m["root"])/m["folder"]):m for m in rows if m.get("root") and m.get("folder")})
         app.seen_files=set()
         app.fast=fast
         app.workers=workers

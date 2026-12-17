@@ -18,6 +18,7 @@ CATCH_UP = 3600    # ask the managers what was imported, in case a message was l
 TRIES = 12
 PORT = 8793
 FULL = "(full run)"   # the queue entry for a regular run of everything
+MARKERS = "(markers) "   # queue entries for a show's skip markers, made after its details so other imports never wait for them
 AWAY = "the folder is not there (is the media share connected?)"
 ALERT_GAP = 6 * 3600   # the same problem is reported at most this often
 
@@ -70,7 +71,8 @@ def hook_folder(roots, payload):
 
 class Listener:
     def __init__(self, state, roots, run, imports, clock=time.time, settings=lambda: {}, notify=lambda text: None,
-                 heal=lambda: [], shares=shares, reconnect=reconnect):
+                 heal=lambda: [], shares=shares, reconnect=reconnect, later=None):
+        self.later, self.marking = later, None   # later: starts, checks and stops a markers run that works in the background
         self.settings, self.notify, self.heal, self.shares, self.reconnect = settings, notify, heal, shares, reconnect
         self.file, self.roots, self.run, self.imports, self.clock = Path(state) / "listen.json", roots, run, imports, clock
         self.lock = threading.Lock()
@@ -222,11 +224,29 @@ class Listener:
             with self.lock:
                 self.data["full_run"] = now
             self.add(FULL, delay=0, why="regular run")
+        if self.marking:
+            result = self.later.poll()
+            if result:
+                self.marked(*result)
         with self.lock:
-            ready = sorted((entry["due"], folder) for folder, entry in self.data["queue"].items() if entry["due"] <= now)
+            due = sorted((entry["due"], folder) for folder, entry in self.data["queue"].items() if entry["due"] <= now)
+            ready = [row for row in due if not row[1].startswith(MARKERS)]
             if not ready:
+                # Nothing new to fill in: markers for one show at a time, in the background.
+                waiting = [row[1] for row in due if row[1].startswith(MARKERS)]
+                if waiting and not self.marking and self.later:
+                    if Path(waiting[0][len(MARKERS):]).is_dir():
+                        self.marking = waiting[0]
+                        self.later.start(waiting[0][len(MARKERS):])
+                    else:
+                        self.data["queue"][waiting[0]]["due"] = now + RETRY
                 return None
             folder = ready[0][1]
+            if self.marking and folder != FULL:   # a new import goes first; the markers carry on afterwards
+                self.later.stop()
+                self.data["queue"][self.marking] = {"due": now, "tries": 0}
+                self.note("markers paused for an import: " + self.marking[len(MARKERS):])
+                self.marking = None
             entry = self.data["queue"][folder]
             self.data["working"] = folder
             self.save()
@@ -255,10 +275,26 @@ class Listener:
                 self.data.pop("waiting", None)
                 self.data["handled"][folder] = began
                 self.note(("done" if outcome == "done" else "gave up") + ": " + folder + (" (" + detail + ")" if detail else ""))
+            show = str((self.roots() or {}).get("tv") or "")
+            if (outcome == "done" and self.later and folder != FULL and show and folder.startswith(show.rstrip("/") + "/")
+                    and "markers" not in (self.settings().get("skip") or ())):
+                self.data["queue"][MARKERS + folder] = {"due": self.clock(), "tries": 0}
             self.save()
         if outcome != "done" and folder not in self.data["queue"]:
             self.alert("import " + folder, "could not handle an import\n%s\n%s" % (folder, detail or "no reason given"))
         return folder, outcome
+
+    def marked(self, outcome, detail):
+        """A background markers run ended."""
+        with self.lock:
+            key, self.marking = self.marking, None
+            entry = self.data["queue"].get(key) or {}
+            if outcome == "later" and entry.get("tries", 0) < TRIES:
+                self.data["queue"][key] = {"due": self.clock() + RETRY, "tries": entry.get("tries", 0) + 1}
+            else:
+                self.data["queue"].pop(key, None)
+                self.note(("markers done" if outcome == "done" else "markers gave up") + ": " + key[len(MARKERS):] + (" (" + detail + ")" if detail else ""))
+            self.save()
 
     def handler(self, token):
         listener = self
@@ -344,7 +380,8 @@ def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None
                 if "Resource temporarily unavailable" in tidied.stderr:
                     return "later", "busy"
             # --priority: an import is handled now, beside a full run if one is going
-            command = [str(launcher)] if everything else [str(launcher), "complete", "--target", folder, "--priority"]
+            # Details and pictures only: a show's markers take long, so they follow in the background (Markers below).
+            command = [str(launcher)] if everything else [str(launcher), "fill", "--target", folder, "--priority"]
             done = subprocess.run(command, capture_output=True, text=True, timeout=(72 if everything else 12) * 3600)
         except subprocess.TimeoutExpired:
             return "failed", "took too long"
@@ -365,6 +402,47 @@ def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None
         issues = [issue for row in rows for issue in row.get("issues", [])]
         return "done", "%d files made" % made + ("; " + issues[0][:100] if issues else "")
     return run
+
+
+class Markers:
+    """One show's markers, worked out in the background so the listener stays free for new imports."""
+    def __init__(self, launcher, state):
+        self.launcher, self.state, self.job = launcher, Path(state), None
+
+    def start(self, folder):
+        self.out, self.err = (self.state / "markers-run.json").open("w"), (self.state / "markers-run.err").open("w")
+        self.job = subprocess.Popen([str(self.launcher), "markers", "--target", folder, "--priority"], stdout=self.out, stderr=self.err)
+
+    def poll(self):
+        if self.job is None or self.job.poll() is None:
+            return None
+        self.out.close(), self.err.close()
+        self.job = None
+        errors = (self.state / "markers-run.err").read_text(errors="replace")
+        if "Resource temporarily unavailable" in errors:
+            return "later", "busy"
+        try:
+            report = json.loads((self.state / "markers-run.json").read_text())
+        except ValueError:
+            lines = errors.strip().splitlines()
+            return "failed", lines[-1][:160] if lines else "no answer"
+        if report.get("stopped"):
+            return "later", "busy"
+        rows = report.get("titles") or []
+        issues = [issue for row in rows for issue in row.get("issues", [])]
+        return "done", "%d files made" % sum(len(row.get("created") or []) for row in rows) + ("; " + issues[0][:100] if issues else "")
+
+    def stop(self):
+        if self.job is not None and self.job.poll() is None:
+            self.job.send_signal(2)   # Ctrl-C: files are written whole or not at all, and finished episodes are kept
+            try:
+                self.job.wait(120)
+            except subprocess.TimeoutExpired:
+                self.job.kill()
+                self.job.wait()
+        if self.job is not None:
+            self.out.close(), self.err.close()
+            self.job = None
 
 
 def status(state):
@@ -388,7 +466,7 @@ def serve(state, roots, launcher, imports, keys_dir, port=PORT, settings=lambda:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)   # one listener only
         box = []
         listener = Listener(state, roots, run_tag(launcher, settings, state, lambda text: box[0].alert("full run", text)), imports,
-                            settings=settings, notify=notify, heal=heal)
+                            settings=settings, notify=notify, heal=heal, later=Markers(launcher, state))
         box.append(listener)
         server = http.server.ThreadingHTTPServer(("0.0.0.0", port), listener.handler(token(keys_dir, state)))
         with listener.lock:

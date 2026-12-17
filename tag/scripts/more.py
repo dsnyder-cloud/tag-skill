@@ -28,10 +28,12 @@ def places(t, roots, target=None):
     t.check_roots(roots)
     for media, root in roots.items():
         root = Path(root)
-        titles = sorted((x for x in root.iterdir() if x.is_dir() and not x.is_symlink() and not hidden(x.name)), key=lambda x: x.name.casefold())
+        if target is not None:   # one title: go straight to it, never list the whole library
+            title = Path(target)
+            titles = [title] if title.parent == root and title.is_dir() and not title.is_symlink() else []
+        else:
+            titles = sorted((x for x in root.iterdir() if x.is_dir() and not x.is_symlink() and not hidden(x.name)), key=lambda x: x.name.casefold())
         for title in titles:
-            if target is not None and str(title) != target:
-                continue
             yield root, title, media, "title"
             if media == "tv":
                 for season in sorted(x for x in title.iterdir() if x.is_dir() and not x.is_symlink() and not hidden(x.name)):

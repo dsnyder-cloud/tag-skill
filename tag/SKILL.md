@@ -83,7 +83,7 @@ Setting it up, only when the person asks for it:
 
 ## Showing progress
 
-`./run progress` answers at once, during a run too. When the person asks how it is going, show it rather than recite it: if you can draw a visual in the conversation, draw a progress bar for the titles in the current stage, a second bar for `episodes` (those that need markers: done, left, the `estimate` and `finish_about`), the stage, what it is on now, files made and marker files brought up to date (`rewritten`), a `paused` note during quiet hours, and what the listener is doing (`priority`, its queue, its last lines). If you cannot draw, use a text bar such as `[#########.......] 58%`. Then one or two plain sentences. The estimate counts working time only and appears once a few episodes are done.
+`./run progress` answers at once, during a run too. When the person asks how it is going, answer within seconds: run that one command and nothing else first (no log reading, file counting or looking through the media folders), then show it rather than recite it: if you can draw a visual in the conversation, draw a progress bar for the titles in the current stage, a second bar for `episodes` (those that need markers: done, left, the `estimate` and `finish_about`), the stage, what it is on now, files made and marker files brought up to date (`rewritten`), a `paused` note during quiet hours, and what the listener is doing (`priority`, its queue, its last lines). If you cannot draw, use a text bar such as `[#########.......] 58%`. Then one or two plain sentences. The estimate counts working time only and appears once a few episodes are done.
 
 Tag saves what it has read and checked about once a minute during a run, so a stopped run resumes cheaply.
 
@@ -102,7 +102,7 @@ Without any setting the listener also, every hour: points Tag's own webhook in S
 
 ## Imports during a full run
 
-The listener handles an import straight away even while a full run is going: it runs `complete --target <title> --priority`, which works beside the full run on that one title (one priority run at a time). `./run progress` shows it under `priority`. `--priority` goes only with fill, complete, markers, tidy, match or replace and a `--target` (so a wrong match or a picture can be fixed while a full run is going); with no full run going it behaves like an ordinary run. A run for one title never re-reads the other titles' folders.
+The listener handles an import straight away even while a full run is going: it runs `fill --target <title> --priority`, which works beside the full run on that one title (one priority run at a time). A show's markers take long, so they are queued separately (`(markers) <folder>` in the listener's queue) and worked out in the background, one show at a time, only when no import is waiting; a new import pauses them and they carry on afterwards. `./run progress` shows it under `priority`. `--priority` goes only with fill, complete, markers, tidy, match or replace and a `--target` (so a wrong match or a picture can be fixed while a full run is going); with no full run going it behaves like an ordinary run. A run for one title never re-reads the other titles' folders.
 
 ## Running by itself, and fixing things by hand
 

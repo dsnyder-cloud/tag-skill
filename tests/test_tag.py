@@ -267,6 +267,40 @@ class Fixture(unittest.TestCase):
         row=self.cli("audit")["titles"][0]
         self.assertEqual((row["missing"],row.get("unchanged")),(["poster.jpg","fanart.jpg","clearlogo.png","movie.nfo"],None))
 
+    def test_listener_fills_first_and_marks_later(self):
+        import listen
+        now=[1000.0]
+        ran,events=[],[]
+        class Later:
+            result=None
+            def start(self,folder): events.append(("start",folder))
+            def poll(self): return self.result
+            def stop(self): events.append(("stop",))
+        later=Later()
+        shows=[str(self.tv/name) for name in ("Example","Other")]
+        (self.tv/"Other").mkdir()
+        worker=listen.Listener(tag.STATE,lambda:self.roots,lambda folder:ran.append(folder) or ("done","2 files made"),lambda since:[],
+                               clock=lambda:now[0],later=later)
+        worker.step()
+        worker.add(shows[0]); worker.add(str(self.title))
+        now[0]+=listen.SETTLE+1
+        worker.step(); worker.step()
+        self.assertEqual(sorted(ran),sorted([shows[0],str(self.title)]))            # details for both straight away
+        self.assertEqual(list(worker.data["queue"]),[listen.MARKERS+shows[0]])       # a film has no markers
+        self.assertIsNone(worker.step())
+        self.assertEqual(events,[("start",shows[0])])
+        worker.add(shows[1],delay=0)                                                 # an import arrives while markers are made
+        self.assertEqual(worker.step(),(shows[1],"done"))
+        self.assertEqual((events[-1],ran[-1]),(("stop",),shows[1]))
+        self.assertIsNone(worker.step())                                             # markers carry on, one show at a time
+        self.assertEqual(events[-1],("start",shows[0]))
+        later.result=("done","3 files made")
+        worker.step()
+        self.assertEqual((events[-1],list(worker.data["queue"])),(("start",shows[1]),[listen.MARKERS+shows[1]]))
+        worker.step()
+        self.assertEqual(worker.data["queue"],{})
+        self.assertIn("markers done: "+shows[0]+" (3 files made)",worker.data["log"][-2])
+
     def test_release_notes_are_not_details(self):
         notes=self.title/"Film.nfo"
         notes.write_text("Title: Test (2000)\n\nGeneral\nFormat : Matroska\n")
