@@ -75,6 +75,8 @@ Terminal to paste its location):
 - "Make thumbnails for the videos in /Volumes/Media/Home Videos, and remember that folder."
 - "How is tag doing?" Works while a long run is going, without interrupting it.
 - "Stop tag." The run finishes the title it is on, then stops cleanly.
+- "Don't fill banners or posters from now on." Everything is on to begin with; Tag remembers
+  what you turn off and stops making and reporting it.
 - "Remove all banners." Tag lists how many files it found and deletes them only after you say
   yes. It works for banners, backgrounds, posters, season posters, logos, episode pictures,
   NFO files, markers and video thumbnails, and never touches your videos.
@@ -109,7 +111,8 @@ your folders.
 
 - `run` is the launcher. `./run doctor` checks tools and keys, `./run settings` shows saved
   choices, `./run progress` reports on a run in progress, `./run stop` ends one cleanly after its current
-  title, `./run remove --kind banner` lists one kind of file (add `--confirm` to delete them), and
+  title, `./run kinds --off banner` stops one kind being filled, `./run remove --kind banner` lists one
+  kind of file (add `--confirm` to delete them), and
   the actions are `audit`, `fill`,
   `logos`, `markers`, `complete`, `enrich` and `thumbs`:
 

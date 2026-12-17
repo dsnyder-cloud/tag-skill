@@ -226,20 +226,44 @@ class Fixture(unittest.TestCase):
             self.assertEqual(app.art_rejected[m["id"]][0]["read"],"SEVEN SISTERS")
         self.assertEqual(v.banner_rank((self.season.parent/"banner.jpg").read_bytes(),"Example")[0],0)
 
-    def test_banners_are_not_fetched(self):
+    def test_kinds_turned_off_are_not_filled_or_reported(self):
         video=self.season/"Example S01E01.mkv"
         video.write_bytes(b"fixture")
         os.utime(video,(1,1))
-        asked=[]
-        with tag.contextlib.closing(tag.Library(root=self.movies,tv_root=self.tv,data_dir=tag.STATE,auto_fetch=False)) as app, \
-             patch.object(tag.Library,"auto_art",side_effect=lambda *a,**k:asked.append(a[1]) or True), \
-             patch.object(tag.e.App,"auto_nfo",return_value=True):
-            app.scan()
-            m=[x for x in app._all() if x.get("media_type")=="tv"][0]
-            app.fill(m)
-            self.assertFalse(any("banner" in str(p.name) for p in tag.inventory(app,m)[1]))
-        self.assertIn("season-poster",asked)
-        self.assertFalse([k for k in asked if "banner" in k],asked)
+        def run(skip):
+            asked=[]
+            with tag.contextlib.closing(tag.Library(root=self.movies,tv_root=self.tv,data_dir=tag.STATE,auto_fetch=False)) as app, \
+                 patch.object(tag.Library,"auto_art",side_effect=lambda *a,**k:asked.append(a[1]) or True), \
+                 patch.object(tag.e.App,"auto_nfo",side_effect=lambda *a,**k:asked.append("nfo") or True):
+                app.skip=frozenset(skip)
+                app.scan()
+                m=[x for x in app._all() if x.get("media_type")=="tv"][0]
+                app.fill(m)
+                names=sorted(str(p.relative_to(self.season.parent)) for p in tag.inventory(app,m)[1])
+            return set(asked),names
+        asked,names=run(())
+        self.assertEqual(asked,{"nfo","poster","fanart","banner","season-poster","season-banner","thumb"})
+        self.assertIn("banner.jpg",names)
+        self.assertIn("season01-banner.jpg",names)
+        asked,names=run(("banner","poster","season-poster"))
+        self.assertEqual(asked,{"nfo","fanart","thumb"})
+        self.assertEqual(names,["Season 1/Example S01E01-thumb.jpg","Season 1/Example S01E01.edl","Season 1/Example S01E01.nfo",
+                                "clearlogo.png","fanart.jpg","tvshow.nfo"])
+        asked,names=run(tag.FILL_KINDS)
+        self.assertEqual((asked,names),(set(),[]))
+
+    def test_kinds_setting(self):
+        self.assertTrue(all(row["fill"] for row in self.cli("kinds")["kinds"].values()))
+        shown=self.cli("kinds","--off","banner","--off","poster")["kinds"]
+        self.assertEqual([k for k,row in shown.items() if not row["fill"]],["poster","banner"])
+        self.cli("configure","--movies",str(self.movies),"--default","audit")
+        self.assertEqual(json.loads(tag.CONFIG.read_text())["skip"],["poster","banner"])
+        os.utime(self.title,(1,1))
+        self.assertEqual(self.cli("audit")["titles"][0]["missing"],["fanart.jpg","clearlogo.png","movie.nfo"])
+        self.assertEqual(self.cli("audit")["titles"][0].get("unchanged"),True)
+        self.cli("kinds","--on","poster")
+        row=self.cli("audit")["titles"][0]
+        self.assertEqual((row["missing"],row.get("unchanged")),(["poster.jpg","fanart.jpg","clearlogo.png","movie.nfo"],None))
 
     def test_progress_report(self):
         self.assertFalse(tag.progress_report()["running"])

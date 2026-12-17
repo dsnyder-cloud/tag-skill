@@ -254,26 +254,42 @@ def usable(p):
         and not re.search(r"(?i)(?:^|[ ._-])(sample|trailer|extras?)$",p.stem))
 
 
+FILL_KINDS = {
+    "nfo": "details (movie.nfo, tvshow.nfo and episode .nfo files)",
+    "poster": "poster.jpg",
+    "fanart": "fanart.jpg (backgrounds)",
+    "banner": "banner.jpg and season banners (TV)",
+    "season-poster": "season posters (TV)",
+    "logo": "clearlogo.png",
+    "episode-thumb": "episode pictures (TV)",
+    "markers": "intro and credit markers (.edl, TV)",
+}
+
+
 def inventory(app,m):
+    """The sidecar files Tag looks after for one title. Kinds that are turned off are left out, so they are neither made nor reported."""
     root,folder = app.show_dir(m)
     tv = m["media_type"]=="tv"
-    files = [folder/name for name in ("poster.jpg","fanart.jpg","clearlogo.png")]
+    skip = getattr(app,"skip",())
+    files = [folder/name for kind,name in (("poster","poster.jpg"),("fanart","fanart.jpg"),("logo","clearlogo.png")) if kind not in skip]
     seasons = {}
     if tv:
-        files += [folder/"tvshow.nfo"]
+        files += [folder/name for kind,name in (("nfo","tvshow.nfo"),("banner","banner.jpg")) if kind not in skip]
         dirs = app.season_dirs(folder)
         numbers = set(dirs) | {e.episode_numbers(p.name)[0] for p in folder.iterdir() if usable(p)}
         for n in sorted(numbers-{None}):
             videos = app.season_videos(folder,dirs,n)
             if videos:
                 seasons[n] = videos
-                files += [folder/app.season_art_name(folder,n,"poster")]
+                files += [folder/app.season_art_name(folder,n,k) for k,kind in (("poster","season-poster"),("banner","banner")) if kind not in skip]
                 for p in videos:
-                    files += [p.with_suffix(".nfo"),p.with_name(p.stem+"-thumb.jpg"),p.with_suffix(".edl")]
+                    files += [path for kind,path in (("nfo",p.with_suffix(".nfo")),("episode-thumb",p.with_name(p.stem+"-thumb.jpg")),
+                                                     ("markers",p.with_suffix(".edl"))) if kind not in skip]
         videos = [p for group in seasons.values() for p in group]
     else:
         videos = [p for p in folder.iterdir() if usable(p)]
-        files.append(folder/app.nfo_target(m,"title")[2])
+        if "nfo" not in skip:
+            files.append(folder/app.nfo_target(m,"title")[2])
     return folder,files,videos,seasons
 
 
@@ -350,7 +366,7 @@ def process(app,m,mode,source):
                     row["enriched"]=attempt(lambda:app.details_title(m,now))
                 if mode!="enrich" and folder/"clearlogo.png" in missing:
                     attempt(lambda:logo(app,m,row))
-        if mode in ("markers","complete") and seasons:
+        if mode in ("markers","complete") and seasons and "markers" not in getattr(app,"skip",()):
             if not e.credits_listening_available():
                 row["issues"].append("Missing local detection tools")
             else:
@@ -784,7 +800,7 @@ def merge_rows(first,second):
     return row
 
 
-def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=2,full=False,between=None):
+def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=2,full=False,between=None,skip=None):
     check_roots(roots)
     if target is not None and (not target.strip() or not Path(target).is_absolute()):
         raise ValueError("Use an exact absolute title path")
@@ -808,11 +824,12 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
             old=json.loads(folders.read_text()) if folders.is_file() and not full else {}
         except (OSError,ValueError):
             old={}
-        for record in old.values():  # rows remembered before banners were dropped
-            row=record.get("row") if isinstance(record,dict) else None
-            if row and row.get("missing"):
-                row["missing"]=[name for name in row["missing"] if not name.lower().endswith("banner.jpg")]
-        app.folder_cache={"old":old,"new":{},"hits":set()}
+        app.skip=frozenset(skip or ())
+        if old.pop("__skip",None)!=sorted(app.skip):  # remembered rows were made under other choices of what to fill
+            for record in old.values():
+                if isinstance(record,dict):
+                    record.pop("row",None)
+        app.folder_cache={"old":old,"new":{"__skip":sorted(app.skip)},"hits":set()}
         app.seen_files=set()
         app.fast=fast
         app.workers=workers
@@ -889,7 +906,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
@@ -897,6 +914,8 @@ def main():
     parser.add_argument("--source",type=Path)
     parser.add_argument("--folder",action="append",help="With thumbs: an extra video folder. Repeat for more")
     parser.add_argument("--save",action="store_true",help="With thumbs: remember the given folders")
+    parser.add_argument("--off",action="append",choices=tuple(FILL_KINDS),help="With kinds: stop making this kind. Repeat for more")
+    parser.add_argument("--on",action="append",choices=tuple(FILL_KINDS),help="With kinds: make this kind again. Repeat for more")
     parser.add_argument("--kind",action="append",choices=tuple(REMOVE_KINDS),help="With remove: what to remove. Repeat for more")
     parser.add_argument("--confirm",action="store_true",help="With remove: really delete. Without it the files are only listed")
     parser.add_argument("--fast",action="store_true",help="Fingerprint the first 240 and last 150 seconds instead of 600 each")
@@ -928,6 +947,19 @@ def main():
             temp.write_text(json.dumps(config,indent=2)+"\n")
             temp.replace(CONFIG)
         return thumbs(folders)
+    if args.mode=="kinds":
+        if roots or args.target or args.source or args.default or args.fast or args.folder or args.save or args.kind or args.confirm:
+            parser.error("kinds takes only --off and --on")
+        skip=(set(config.get("skip") or ())|set(args.off or ()))-set(args.on or ())
+        if args.off or args.on:
+            config={**config,"skip":[k for k in FILL_KINDS if k in skip]}
+            temp=CONFIG.with_suffix(".new")
+            temp.write_text(json.dumps(config,indent=2)+"\n")
+            temp.replace(CONFIG)
+        return {"kinds":{k:{"fill":k not in skip,"what":FILL_KINDS[k]} for k in FILL_KINDS},
+                "note":"Kinds that are off are not made and not reported as missing. Files already in the library stay; use remove to delete them."}
+    if args.off or args.on:
+        parser.error("--off and --on belong to kinds")
     if args.mode=="remove":
         if args.save or args.source or args.default or args.fast or not args.kind:
             parser.error("remove needs --kind (repeatable) and takes --movies, --tv, --target, --folder and --confirm")
@@ -947,7 +979,7 @@ def main():
         if not roots or not args.default or args.target or args.source:
             parser.error("Supply all desired roots and --default together")
         check_roots(roots)
-        config={**{k:v for k,v in config.items() if k=="thumb_folders"},"roots":roots,"default":args.default}
+        config={**{k:v for k,v in config.items() if k in ("thumb_folders","skip")},"roots":roots,"default":args.default}
         temp=CONFIG.with_suffix(".new")
         temp.write_text(json.dumps(config,indent=2)+"\n")
         temp.replace(CONFIG)
@@ -971,7 +1003,7 @@ def main():
     if args.mode is None and config.get("thumb_folders"):
         # A bare run does everything saved. Thumbnails come after details and artwork and before the slow markers.
         between=lambda report: report.__setitem__("thumbs",saved_thumbs(config["thumb_folders"]))
-    return execute(roots,mode,args.target,args.source,fast=args.fast,workers=args.workers,full=args.full,between=between)
+    return execute(roots,mode,args.target,args.source,fast=args.fast,workers=args.workers,full=args.full,between=between,skip=config.get("skip"))
 
 
 def saved_thumbs(folders):

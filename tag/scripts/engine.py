@@ -3370,8 +3370,12 @@ class App:
             except OSError:
                 problems.append("Tag couldn't write in the folder. Check its permissions.")
         root, show = self.show_dir(movie)
-        attempt("NFO", lambda: self.auto_nfo(movie_id, "title"))
-        for kind in ("poster", "fanart"):  # banners are not fetched; existing ones are left alone
+        skip = getattr(self, "skip", ())  # kinds the person turned off; their existing files are left alone
+        if "nfo" not in skip:
+            attempt("NFO", lambda: self.auto_nfo(movie_id, "title"))
+        for kind in ("poster", "fanart") + (("banner",) if tv else ()):
+            if kind in skip:
+                continue
             if not file_version(show / ART_KINDS[kind]["file"]):
                 attempt(ART_KINDS[kind]["label"].lower(), lambda kind=kind: self.auto_art(movie_id, kind))
         if tv:
@@ -3383,15 +3387,17 @@ class App:
                 if not videos:
                     continue
                 label = "Specials" if season == 0 else "Season %d" % season
-                if not file_version(show / self.season_art_name(show, season, "poster")):
+                if "season-poster" not in skip and not file_version(show / self.season_art_name(show, season, "poster")):
                     attempt(label + " poster", lambda season=season: self.auto_art(movie_id, "season-poster", season))
+                if "banner" not in skip and not file_version(show / self.season_art_name(show, season, "banner")):
+                    attempt(label + " banner", lambda season=season: self.auto_art(movie_id, "season-banner", season), optional=True)
                 for video in videos:
                     episode = str(video.relative_to(show))
                     numbers_ = episode_numbers(video.name)
                     name = "S%02dE%02d" % numbers_ if numbers_[0] is not None and numbers_[1] is not None else video.stem
-                    if not file_version(video.with_suffix(".nfo")):
+                    if "nfo" not in skip and not file_version(video.with_suffix(".nfo")):
                         attempt(name + " NFO", lambda episode=episode: self.auto_nfo(movie_id, "episode", episode=episode))
-                    if not file_version(video.with_name(video.stem + "-thumb.jpg")):
+                    if "episode-thumb" not in skip and not file_version(video.with_name(video.stem + "-thumb.jpg")):
                         attempt(name + " picture", lambda episode=episode: self.auto_art(movie_id, "thumb", episode=episode))
         return filled, unavailable, problems
 
