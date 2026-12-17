@@ -758,6 +758,47 @@ class Fixture(unittest.TestCase):
         worker.step()
         self.assertEqual(ran,[listen.FULL])
 
+    def test_priority_run_beside_a_full_run(self):
+        import fcntl
+        (self.title/"movie.nfo").write_text("<movie><title>Test</title></movie>")
+        roots={"movie":str(self.movies)}
+        tag.execute(roots,"audit")
+        key=tag.hashlib.sha256(json.dumps(roots,sort_keys=True).encode()).hexdigest()[:20]
+        folders=tag.STATE/key/"folders.json"
+        before=folders.read_bytes()
+        (tag.STATE/"progress.json").write_text('{"mine":1}')
+        with patch.object(tag,"SIDE",True):
+            report=tag.execute(roots,"audit",str(self.title))
+        self.assertEqual(len(report["titles"]),1)
+        self.assertEqual(folders.read_bytes(),before)                      # the shared scan memory is left alone
+        self.assertEqual((tag.STATE/"progress.json").read_text(),'{"mine":1}')   # and so is the full run's progress
+        self.assertEqual(json.loads((tag.STATE/"progress-priority.json").read_text())["target"],str(self.title))
+        self.assertEqual(self.cli_error("fill","--priority"),2)
+        # a run for one title does not read the other titles' folders again
+        other=self.movies/"Other (2001)"
+        other.mkdir()
+        (other/"Other (2001).mkv").write_bytes(b"fixture")
+        os.utime(other/"Other (2001).mkv",(time.time()-600,time.time()-600))
+        os.utime(other,(time.time()-600,time.time()-600))
+        tag.execute(roots,"audit")
+        (other/"note.txt").write_text("changed")           # the other folder changes
+        real=tag.e.folder_mark
+        read=[]
+        with patch.object(tag.e,"folder_mark",side_effect=lambda f:(read.append(Path(f).name),real(f))[1]):
+            one=tag.execute(roots,"audit",str(self.title))
+        self.assertEqual(len(one["titles"]),1)
+        self.assertNotIn(other.name,read)
+        with patch.object(tag.e,"folder_mark",side_effect=lambda f:(read.append(Path(f).name),real(f))[1]):
+            tag.execute(roots,"audit")
+        self.assertIn(other.name,read)                      # the whole-library run still looks
+
+    def cli_error(self,*args):
+        with patch.object(sys,"argv",["tag",*args]),patch.object(sys,"stderr",io.StringIO()):
+            try:
+                tag.main()
+            except SystemExit as stop:
+                return stop.code
+
     def test_audit_remembers_checked_files(self):
         Image.new("RGB",(40,60)).save(self.title/"poster.jpg")
         (self.title/"movie.nfo").write_text("<movie><title>Test</title></movie>")

@@ -153,6 +153,9 @@ as one for each import: the second look for artwork that wasn't available yet, a
 you copied in by hand. "Also top up details in existing files" adds ratings, cast and trailers
 that appear later. Both are off until you ask.
 
+An import is handled right away even when a full run is in progress: Tag does the new title
+beside the full run, which carries on.
+
 Tag reads from these apps. The one exception is adding a title or starting a search, which
 happens only when you ask for it and confirm. It never changes their settings, and it never
 pauses, deletes or retries a download.

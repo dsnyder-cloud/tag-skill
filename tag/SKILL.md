@@ -81,6 +81,10 @@ Setting it up, only when the person asks for it:
 - `./run news --days N` (default 7) is "what's new": what arrived, what Tag made, removed or tidied, and what the listener is doing.
 - `./run request` is the only action that changes anything in Sonarr or Radarr. `--find "name" --type movie|show` only looks up and lists matches with their numbers. `--tmdb N` (movie) or `--tvdb N` (show) without `--confirm` shows what would be added, where and with which quality profile (`--profile` picks another); with `--search` it is a search for what is missing of a title already there. Add `--confirm` only after the person has seen exactly that and said yes, once per title. Never add or search on your own initiative, and never as a guess between several matches.
 
+## Imports during a full run
+
+The listener handles an import straight away even while a full run is going: it runs `complete --target <title> --priority`, which works beside the full run on that one title (one priority run at a time). `./run progress` shows it under `priority`. `--priority` goes only with fill, complete, markers or tidy and a `--target`; with no full run going it behaves like an ordinary run. A run for one title never re-reads the other titles' folders.
+
 ## Running by itself, and fixing things by hand
 
 `./run auto` shows four switches, all off until the person turns them on, and saves the ones given:

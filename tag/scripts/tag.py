@@ -27,6 +27,7 @@ import visual
 BASE = Path(__file__).resolve().parents[2]
 STATE = BASE / ".state"
 CONFIG = STATE / "local.json"
+SIDE = False   # True in a priority run that works beside a full run: its own progress file, and it leaves the shared scan memory alone
 MODES = ("audit", "fill", "logos", "markers", "complete", "enrich")
 TOOLS = ("ffmpeg", "ffprobe", "fpcalc")
 
@@ -1162,6 +1163,26 @@ def details_due(m,now):
     return bool(m.get("has_nfo")) and (m.get("details_seen")!=m.get("fingerprint") or m.get("details_next",0)<=now)
 
 
+_folder_known=e.folder_known
+
+
+def folder_known(cache,folder):
+    """In a run for one title, every other title is taken as Tag last saw it, without reading its folder again.
+    Its saved record is kept as it was, so the next whole-library run still notices anything that changed there."""
+    only=cache.get("only") if cache else None
+    place=str(folder)
+    if only and place!=only and not only.startswith(place+os.sep):
+        record=cache["old"].get(place)
+        stored=cache["stored"].get(record["entry"].get("id")) if record else None
+        if stored and stored.get("active",True):
+            cache["new"][place]=record
+            return {**record["entry"],**{k:stored[k] for k in record["entry"] if k in stored}}
+    return _folder_known(cache,folder)
+
+
+e.folder_known=folder_known
+
+
 def details_done(roots):
     """Count every title's existing NFOs as looked at now, so the top-up waits for a change or the weekly re-check."""
     check_roots(roots)
@@ -1184,7 +1205,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
     key=hashlib.sha256(json.dumps(roots,sort_keys=True).encode()).hexdigest()[:20]
     state=STATE/key
     report={"action":mode,"roots":roots,"titles":[],"issues":[]}
-    progress=Progress(mode,roots,target)
+    progress=Progress(mode,roots,target,"-priority" if SIDE else "")
     with contextlib.closing(Library(root=roots.get("movie",state/"disabled"),tv_root=roots.get("tv",False),
                                    data_dir=state,auto_fetch=False,services=provider or services())) as app:
         app.resolved={}
@@ -1211,6 +1232,9 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
                 if isinstance(record,dict):
                     record.pop("row",None)
         app.folder_cache={"old":old,"new":{"__skip":sorted(app.skip)},"hits":set()}
+        app.db.execute("PRAGMA busy_timeout=120000")   # a priority run and a full run share this database
+        if target and mode!="install-logo" and Path(target).is_dir():
+            app.folder_cache.update(only=str(Path(target).absolute()),stored={m["id"]:m for m in app._all()})
         app.seen_files=set()
         app.fast=fast
         app.workers=workers
@@ -1284,7 +1308,8 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
         if target is None and "stopped" not in report:  # entries for sidecars that are gone leave with a full run
             seen={str(p) for p in app.seen_files}
             app.checked={k:v for k,v in app.checked.items() if k in seen}
-        for path,data in ((checked_path,app.checked),(folders,app.folder_cache["new"])):
+        # A priority run beside a full run does not save these: the full run holds its own copy and saves it at its end.
+        for path,data in () if SIDE else ((checked_path,app.checked),(folders,app.folder_cache["new"])):
             temporary=path.with_name(path.name+".tmp")
             temporary.write_text(json.dumps(data))
             os.replace(temporary,path)
@@ -1336,10 +1361,13 @@ def main():
     parser.add_argument("--done",action="store_true",help="With setup: the first-run questions have all been asked")
     parser.add_argument("--kind",action="append",choices=tuple(REMOVE_KINDS),help="With remove: what to remove. Repeat for more")
     parser.add_argument("--confirm",action="store_true",help="With remove: really delete. Without it the files are only listed")
+    parser.add_argument("--priority",action="store_true",help="With an action and --target: run now, beside a full run if one is going")
     parser.add_argument("--fast",action="store_true",help="Fingerprint the first 240 and last 150 seconds instead of 600 each")
     parser.add_argument("--full",action="store_true",help="Open every title folder again, including unchanged ones")
     parser.add_argument("--workers",type=int,choices=(1,2),default=2,help="Parallel fingerprint readers")
     args=parser.parse_args()
+    if args.priority and (not args.target or args.mode not in ("fill","complete","markers","tidy")):
+        parser.error("--priority goes with fill, complete, markers or tidy and a --target")
     if args.fast and args.mode not in ("complete","markers"):
         parser.error("--fast requires an explicit complete or markers action")
     roots={k:v for k,v in (("movie",args.movies),("tv",args.tv)) if v is not None}
@@ -1554,6 +1582,10 @@ if __name__=="__main__":
         result=progress_report()
         if progress_paths("-thumbs")[0].exists():
             result["thumbs"]=progress_report("-thumbs")
+        if progress_paths("-priority")[0].exists():
+            side=progress_report("-priority")
+            if side.get("running"):
+                result["priority"]=side   # a new import being handled beside the full run
         if (STATE/"listen.json").exists():
             result["listener"]=listen.status(STATE)
         print(json.dumps(result,ensure_ascii=False,indent=2))
@@ -1570,9 +1602,16 @@ if __name__=="__main__":
         sys.exit(0)
     try:
         # Thumbnails for extra folders touch nothing a library run uses, so they have their own lock.
-        with (STATE/("lock-thumbs" if sys.argv[1:2]==["thumbs"] else "lock")).open("a") as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            if sys.argv[1:2]!=["thumbs"]:
+        with (STATE/("lock-thumbs" if sys.argv[1:2]==["thumbs"] else "lock")).open("a") as lock, (STATE/"lock-priority").open("a") as side:
+            try:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except OSError:
+                if "--priority" not in sys.argv:
+                    raise
+                # A full run is going. One priority run at a time may work beside it, on its one title.
+                fcntl.flock(side,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                SIDE=True
+            if sys.argv[1:2]!=["thumbs"] and not SIDE:
                 (STATE/"stop-request").unlink(missing_ok=True)  # an old request must not end a new run
             result=main()
             print(json.dumps(result,ensure_ascii=False,indent=2))

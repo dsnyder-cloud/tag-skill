@@ -201,10 +201,11 @@ def run_tag(launcher, settings=lambda: {}):
             return "later", "the folder is not there (is the media share connected?)"
         try:
             if not everything and settings().get("tidy"):   # files left behind by the video this import replaced
-                tidied = subprocess.run([str(launcher), "tidy", "--target", folder, "--confirm"], capture_output=True, text=True, timeout=3600)
+                tidied = subprocess.run([str(launcher), "tidy", "--target", folder, "--confirm", "--priority"], capture_output=True, text=True, timeout=3600)
                 if "Resource temporarily unavailable" in tidied.stderr:
                     return "later", "busy"
-            command = [str(launcher)] if everything else [str(launcher), "complete", "--target", folder]
+            # --priority: an import is handled now, beside a full run if one is going
+            command = [str(launcher)] if everything else [str(launcher), "complete", "--target", folder, "--priority"]
             done = subprocess.run(command, capture_output=True, text=True, timeout=(72 if everything else 12) * 3600)
         except subprocess.TimeoutExpired:
             return "failed", "took too long"
