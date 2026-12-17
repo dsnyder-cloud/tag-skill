@@ -1,0 +1,510 @@
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from xml.etree import ElementTree as ET
+from unittest.mock import patch
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tag"/"scripts"))
+import tag
+from PIL import Image
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        base=tag.BASE
+        tmp=base.parents[1]/"tmp" if base.name=="tag-skill" and base.parent.name=="projects" and (base.parents[1]/"tmp").exists() else None
+        self.tmp=tempfile.TemporaryDirectory(dir=tmp)
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name).resolve()
+        self.movies=self.root/"movies"
+        self.tv=self.root/"series"
+        self.title=self.movies/"Test (2000)"
+        self.title.mkdir(parents=True)
+        self.season=self.tv/"Example"/"Season 1"
+        self.season.mkdir(parents=True)
+        self.video=self.title/"Film.mkv"
+        self.video.write_bytes(b"fixture")
+        os.utime(self.video,(1,1))
+        self.roots={"movie":str(self.movies),"tv":str(self.tv)}
+        state=self.root/"state"
+        state.mkdir()
+        pp=patch.multiple(tag,STATE=state,CONFIG=state/"local.json")
+        pp.start()
+        self.addCleanup(pp.stop)
+
+    def cli(self,*args):
+        with patch.object(sys,"argv",["tag",*args]):
+            return tag.main()
+
+    def test_setup(self):
+        self.assertTrue(self.cli()["setup_required"])
+        self.cli("configure","--movies",str(self.movies),"--default","audit")
+        self.assertEqual(self.cli()["summary"]["movie"],1)
+        out=self.cli("audit","--tv",str(self.tv))
+        self.assertEqual(out["summary"]["movie"],0)
+        self.assertEqual(self.cli()["roots"],{"movie":str(self.movies)})
+        self.assertEqual(list(self.title.iterdir()),[self.video])
+
+    def test_paths(self):
+        (self.movies/"linked").symlink_to(self.tv)
+        for roots in [{"tv":str(self.movies/"linked")},{"tv":str(self.root/"missing")},
+                      {"movie":str(self.movies),"tv":str(self.title)}]:
+            with self.assertRaises(ValueError):
+                tag.check_roots(roots)
+        out=tag.execute({"movie":str(self.movies)},"audit")
+        self.assertEqual(len(out["titles"]),1)
+        self.assertEqual(len(out["titles"][0]["missing"]),4)
+
+    @unittest.skipUnless(sys.platform=="darwin","macOS exclusive rename")
+    def test_no_hardlinks(self):
+        with patch.object(os,"link",side_effect=PermissionError(1,"Unsupported")):
+            fd=os.open(self.title,os.O_RDONLY)
+            try:
+                tmp=self.title/"tmp"
+                tmp.write_bytes(b"new")
+                tag.e.publish_new("tmp","a",fd)
+                tmp.write_bytes(b"other")
+                with self.assertRaises(FileExistsError):
+                    tag.e.publish_new("tmp","a",fd)
+                self.assertEqual((self.title/"a").read_bytes(),b"new")
+            finally:
+                os.close(fd)
+
+    @unittest.skipUnless(sys.platform=="darwin","macOS SMB fallback")
+    def test_smb_exclusive(self):
+        import errno
+        with patch.object(os,"link",side_effect=OSError(errno.ENOTSUP,"SMB")), \
+                patch("ctypes.CDLL") as libc, patch("ctypes.get_errno",return_value=errno.ENOTSUP):
+            libc.return_value.renameatx_np.return_value=-1
+            fd=os.open(self.title,os.O_RDONLY)
+            try:
+                tmp=self.title/"tmp"
+                tmp.write_bytes(b"new")
+                tag.e.publish_new("tmp","a",fd)
+                tmp.write_bytes(b"other")
+                with self.assertRaises(FileExistsError):
+                    tag.e.publish_new("tmp","a",fd)
+                self.assertEqual((self.title/"a").read_bytes(),b"new")
+            finally:
+                os.close(fd)
+
+    def test_target(self):
+        for target in ("", " ", "relative", "short-id"):
+            with self.assertRaises(ValueError):
+                tag.execute(self.roots,"fill",target)
+        result=tag.execute(self.roots,"audit",str(self.title))
+        self.assertEqual(len(result["titles"]),1)
+
+    def test_logo(self):
+        png=self.root/"new.png"
+        im=Image.new("RGBA",(520,300))
+        im.paste("white",(50,100,470,200))
+        im.save(png)
+        args=("install-logo","--movies",str(self.movies),"--target",str(self.title),"--source",str(png))
+        self.assertEqual(self.cli(*args)["summary"]["created"],1)
+        self.assertEqual(self.cli(*args)["titles"][0]["logo"],"preserved")
+        tag.validate(self.title/"clearlogo.png")
+        Image.new("RGB",(40,40)).save(png)
+        with self.assertRaises(ValueError):
+            tag.logo_bytes(png.read_bytes())
+
+    def test_logo_lettering(self):
+        import visual as v
+        if not v.reader():
+            self.skipTest("OCR not installed")
+        from PIL import ImageDraw, ImageFont
+        def png(text):
+            im=Image.new("RGBA",(800,310))
+            ImageDraw.Draw(im).text((400,155),text,fill="white",font=ImageFont.load_default(size=64),anchor="mm")
+            buf=io.BytesIO()
+            im.save(buf,"PNG")
+            return buf.getvalue()
+        self.assertEqual(v.logo_verdict(png("SEVEN SISTERS"),"Test (2000)")[0],"mismatch")
+        self.assertEqual(v.logo_verdict(png("TEST"),"Test (2000)")[0],"match")
+        self.assertEqual(v.logo_verdict(png("Mork and Mindy"),"Mork & Mindy")[0],"match")
+        self.assertEqual(v.logo_verdict(png("XQ"),"Test (2000)")[0],"unknown")
+        (self.title/"movie.nfo").write_text("<movie><title>Test</title><uniqueid type=\"tmdb\">1</uniqueid></movie>")
+        wrong,right=png("SEVEN SISTERS"),png("TEST")
+        art=[dict(url="https://assets.fanart.tv/fanart/a.png",lang="en"),dict(url="https://assets.fanart.tv/fanart/b.png",lang="en")]
+        with patch.object(tag.e.Services,"artwork",return_value=art), \
+             patch.object(tag.e.Services,"download",side_effect=lambda url:wrong if url.endswith("a.png") else right), \
+             patch.object(tag.e.Services,"tmdb_images",return_value={}):
+            row=tag.execute({"movie":str(self.movies)},"logos")["titles"][0]
+        self.assertEqual(row["logo"],"fanart.tv",row)
+        self.assertEqual(row["logo_rejected"][0]["read"],"SEVEN SISTERS",row)
+        self.assertEqual(v.logo_verdict((self.title/"clearlogo.png").read_bytes(),"Test")[0],"match")
+
+    def test_fanart(self):
+        branded=dict(id="es",lang="es",width=2880,height=1620,likes=50)
+        clean=dict(id="clean",lang="",width=1920,height=1080,likes=0)
+        self.assertEqual(tag.e.sort_fanart([branded,clean]),[clean])
+        self.assertEqual(tag.e.sort_fanart([branded]),[])
+        self.assertEqual(len(tag.e.sort_art([branded,clean],"poster")),2)
+
+    def test_new_nfo_timestamp(self):
+        app=tag.Library(root=self.movies,tv_root=False,data_dir=tag.STATE,auto_fetch=False)
+        self.addCleanup(app.close)
+        app.created={}
+        app.resolved={}
+        app.enrich=False
+        app.scan()
+        m=app._all()[0]
+        with patch.object(app,"nfo_lookup",return_value={"fields":{"title":"Test","year":"2000"}}):
+            self.assertTrue(app.auto_nfo(m["id"],"title"))
+        p=self.title/"movie.nfo"
+        args=(self.movies,self.title.name,p.name,"movie")
+        opened=app.details_open(*args,0)
+        os.utime(p,(123,123))
+        self.assertTrue(app.details_write(m,*args,opened,{"plot":"Verified"},"test",0))
+        self.assertIn("Verified",p.read_text())
+        p.write_text("<movie><title>Personal edit</title></movie>")
+        self.assertIsNone(app.details_open(*args,10000000))
+
+    def test_ambiguity(self):
+        self.assertIsNone(tag.e.select_match(dict(title="Test"),[dict(title="Test",popularity=p) for p in [1,100]]))
+
+    def test_same_name_by_seasons(self):
+        video=self.season.parent/"Season 72"/"Example S72E01.mkv"
+        video.parent.mkdir()
+        video.write_bytes(b"fixture")
+        os.utime(video,(1,1))
+        both=[dict(tvdb_id=1,title="Example",year=1990),dict(tvdb_id=2,title="Example",year=2024)]
+        series=lambda n:{"seasons":[{"number":k,"type":{"type":"official"}} for k in range(1,73 if n==1 else 3)]}
+        with tag.contextlib.closing(tag.Library(root=self.movies,tv_root=self.tv,data_dir=tag.STATE,auto_fetch=False)) as app, \
+             patch.object(tag.e.Services,"matches",return_value=both), \
+             patch.object(tag.e.Services,"tvdb_series",side_effect=series):
+            app.resolved={}
+            app.scan()
+            m=[x for x in app._all() if x.get("media_type")=="tv"][0]
+            self.assertEqual(app.resolve(m),(1,"seasons"))
+            app.resolved={}
+            video.rename(self.season/"Example S01E01.mkv")
+            video.parent.rmdir()
+            with self.assertRaises(tag.e.TagError):
+                app.resolve(m)
+
+    def test_search_shorter_title(self):
+        asked=[]
+        def tvdb(self_,path):
+            asked.append(path)
+            return [] if "for+You" in path or path.endswith("for&type=series") else [dict(tvdb_id=7,name="Have I Got News for You",year=1990),dict(tvdb_id=8,name="Have I Got News for You (US)",year=2024)]
+        s=tag.services()
+        m=dict(title="Have I Got News for You",media_type="tv",year=None)
+        with patch.object(tag.e.Services,"tvdb",tvdb), patch.object(tag.e.Services,"tvdb_key",new="k"):
+            self.assertEqual(tag.e.select_match(m,s.provider_matches(m))["tvdb_id"],7,asked)
+        self.assertEqual(len(asked),3,asked)
+
+    def test_banner_lettering(self):
+        import visual as v
+        if not v.reader():
+            self.skipTest("OCR not installed")
+        from PIL import ImageDraw, ImageFont
+        def jpg(text):
+            im=Image.new("RGB",(758,140))
+            ImageDraw.Draw(im).text((379,70),text,fill="white",font=ImageFont.load_default(size=44),anchor="mm")
+            buf=io.BytesIO()
+            im.save(buf,"JPEG")
+            return buf.getvalue()
+        self.assertEqual(v.banner_rank(jpg("EXAMPLE"),"Example")[0],0)
+        self.assertEqual(v.banner_rank(jpg("A BIT MORE EXAMPLE"),"Example")[0],1)
+        self.assertEqual(v.banner_rank(jpg("SEVEN SISTERS"),"Example")[0],2)
+        video=self.season/"Example S01E01.mkv"
+        video.write_bytes(b"fixture")
+        os.utime(video,(1,1))
+        pictures={"a":jpg("SEVEN SISTERS"),"b":jpg("A BIT MORE EXAMPLE"),"c":jpg("EXAMPLE")}
+        with tag.contextlib.closing(tag.Library(root=self.movies,tv_root=self.tv,data_dir=tag.STATE,auto_fetch=False)) as app, \
+             patch.object(tag.e.App,"art_options",return_value={"candidates":[dict(url=k) for k in "abc"],"sources":{}}), \
+             patch.object(tag.e.Services,"download_fanart",side_effect=lambda url:pictures[url]):
+            app.resolved={}
+            app.art_rejected={}
+            app.scan()
+            m=[x for x in app._all() if x.get("media_type")=="tv"][0]
+            self.assertIs(app.auto_art(m["id"],"banner"),True)
+            self.assertEqual(app.art_rejected[m["id"]][0]["read"],"SEVEN SISTERS")
+        self.assertEqual(v.banner_rank((self.season.parent/"banner.jpg").read_bytes(),"Example")[0],0)
+
+    def test_banners_are_not_fetched(self):
+        video=self.season/"Example S01E01.mkv"
+        video.write_bytes(b"fixture")
+        os.utime(video,(1,1))
+        asked=[]
+        with tag.contextlib.closing(tag.Library(root=self.movies,tv_root=self.tv,data_dir=tag.STATE,auto_fetch=False)) as app, \
+             patch.object(tag.Library,"auto_art",side_effect=lambda *a,**k:asked.append(a[1]) or True), \
+             patch.object(tag.e.App,"auto_nfo",return_value=True):
+            app.scan()
+            m=[x for x in app._all() if x.get("media_type")=="tv"][0]
+            app.fill(m)
+            self.assertFalse(any("banner" in str(p.name) for p in tag.inventory(app,m)[1]))
+        self.assertIn("season-poster",asked)
+        self.assertFalse([k for k in asked if "banner" in k],asked)
+
+    def test_progress_report(self):
+        self.assertFalse(tag.progress_report()["running"])
+        tag.execute({"movie":str(self.movies)},"audit")
+        report=tag.progress_report()
+        self.assertEqual((report["stage"],report["done"],report["total"],report["running"]),("finished",1,1,False),report)
+        self.assertEqual(report["percent"],100.0)
+        self.assertNotIn("pid",report)
+        note=tag.Progress("fill",{"movie":str(self.movies)},None)
+        note.write(force=True,stage="working",total=3)
+        note.title({"path":str(self.title),"created":["poster.jpg"],"issues":[]})
+        report=tag.progress_report()
+        self.assertEqual((report["stage"],report["done"],report["created"]),("stopped before finishing",1,1),report)
+        self.assertEqual(Path(report["created_list"]).read_text(),str(self.title/"poster.jpg")+"\n")
+
+    def test_thumbs(self):
+        if not all(tag.shutil.which(t) for t in ("ffmpeg","ffprobe")):
+            self.skipTest("ffmpeg not installed")
+        clips=Path(self.movies).parent/"clips"
+        (clips/"sub").mkdir(parents=True)
+        (clips/".hidden").mkdir()
+        (clips/"#recycle").mkdir()
+        def video(path,size):
+            # two seconds of black, then a test picture
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"color=black:s={size}:d=2:r=10","-f","lavfi","-i",f"testsrc2=s={size}:d=18:r=10",
+                            "-filter_complex","[0][1]concat=n=2","-g","10","-pix_fmt","yuv420p",str(path)],check=True)
+            os.utime(path,(1000,1000))
+        video(clips/"wide.mp4","640x360")
+        video(clips/"sub"/"tall.mp4","360x640")
+        # a vertical clip stored in a wide frame with non-square pixels
+        subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=540x360:d=10:r=10","-vf","setsar=3/8","-g","10","-pix_fmt","yuv420p",
+                        str(clips/"squeezed.mp4")],check=True)
+        os.utime(clips/"squeezed.mp4",(1000,1000))
+        frame=tag.thumb_frame(clips/"squeezed.mp4",1)
+        self.assertLess(abs(frame.width/frame.height-9/16),0.02,frame.size)
+        (clips/"squeezed.mp4").unlink()
+        for skipped in (clips/".hidden"/"a.mp4",clips/"#recycle"/"b.mp4",clips/"._wide.mp4"):
+            skipped.write_bytes(b"x")
+            os.utime(skipped,(1000,1000))
+        (clips/"new.mp4").write_bytes(b"still copying")
+        (clips/"broken.mp4").write_bytes(b"not a video")
+        os.utime(clips/"broken.mp4",(1000,1000))
+        report=tag.thumbs([str(clips)])
+        self.assertEqual(report["summary"]["created"],2,report)
+        self.assertEqual([Path(x[0]).name for x in report["failed"]],["broken.mp4"],report)
+        self.assertEqual(report["folders"][0]["too_new"],1,report)
+        for picture in (clips/".wide.mp4.jpg",clips/"sub"/".tall.mp4.jpg"):
+            with Image.open(picture) as im:
+                self.assertEqual((im.size,im.format),((960,540),"JPEG"))
+                self.assertGreater(sum(im.convert("L").resize((16,9)).tobytes())/144,24)  # not the black opening
+            self.assertLessEqual(picture.stat().st_size,tag.THUMB_LIMIT)
+        self.assertEqual(sorted(p.name for p in clips.rglob("*.jpg")),[".tall.mp4.jpg",".wide.mp4.jpg"])
+        self.assertFalse(list(clips.rglob("*.tmp")))
+        kept=(clips/".wide.mp4.jpg").read_bytes()
+        again=tag.thumbs([str(clips)])
+        self.assertEqual((again["summary"]["created"],again["summary"]["already"]),(0,2),again)
+        self.assertEqual((clips/".wide.mp4.jpg").read_bytes(),kept)
+        self.assertEqual(tag.progress_report("-thumbs")["stage"],"finished")
+
+    def test_bare_run_also_makes_saved_thumbs(self):
+        clips=Path(self.movies).parent/"clips"
+        clips.mkdir()
+        tag.CONFIG.write_text(json.dumps({"roots":{"movie":str(self.movies)},"default":"audit","thumb_folders":[str(clips)]}))
+        made={"action":"thumbs"}
+        with patch.object(sys,"argv",["tag"]), patch.object(tag,"thumbs",return_value=made) as run:
+            self.assertIs(tag.main()["thumbs"],made)
+            run.assert_called_once_with([str(clips)])
+        with patch.object(sys,"argv",["tag","audit"]), patch.object(tag,"thumbs") as run:
+            self.assertNotIn("thumbs",tag.main())
+            run.assert_not_called()
+
+    def test_audit_remembers_checked_files(self):
+        Image.new("RGB",(40,60)).save(self.title/"poster.jpg")
+        (self.title/"movie.nfo").write_text("<movie><title>Test</title></movie>")
+        roots={"movie":str(self.movies)}
+        with patch.object(tag,"validate",wraps=tag.validate) as check:
+            tag.execute(roots,"audit")
+            self.assertEqual(check.call_count,2)
+            self.assertEqual(tag.execute(roots,"audit")["summary"]["issues"],0)
+            self.assertEqual(check.call_count,2)
+            (self.title/"movie.nfo").write_text("<wrong/>")
+            row=tag.execute(roots,"audit")["titles"][0]
+            self.assertEqual(check.call_count,3)
+            self.assertEqual(len(row["issues"]),1,row)
+            self.assertEqual(len(tag.execute(roots,"audit")["titles"][0]["issues"]),1)
+            self.assertEqual(check.call_count,4)
+
+    def test_nfo_with_trailing_links(self):
+        p=self.title/"movie.nfo"
+        p.write_text("<movie><title>Test</title></movie>\nhttps://www.themoviedb.org/movie/170\nhttps://www.imdb.com/title/tt0289043")
+        tag.validate(p)
+        for text in ("<movie><title>Test</title></movie>\nnotes","General\nUnique ID : 1","<movie><title>A & B</title></movie>\nhttps://x.test/1"):
+            p.write_text(text)
+            with self.assertRaises(ET.ParseError):
+                tag.validate(p)
+
+    def test_unchanged_folders_are_skipped(self):
+        Image.new("RGB",(40,60)).save(self.title/"poster.jpg")
+        video=self.season/"Example S01E01.mkv"
+        video.write_bytes(b"fixture")
+        for p in (video,self.title,self.season,self.season.parent):
+            os.utime(p,(1,1))
+        with patch.object(tag,"process",wraps=tag.process) as work:
+            first=tag.execute(self.roots,"audit")
+            self.assertEqual(work.call_count,2)
+            second=tag.execute(self.roots,"audit")
+            self.assertEqual(work.call_count,2)
+            self.assertTrue(all(row["unchanged"] for row in second["titles"]))
+            self.assertEqual([row["missing"] for row in first["titles"]],[row["missing"] for row in second["titles"]])
+            tag.execute(self.roots,"audit",full=True)
+            self.assertEqual(work.call_count,4)
+            (self.title/"movie.nfo").write_text("<movie><title>Test</title></movie>")
+            os.utime(self.title,(2,2))
+            third=tag.execute(self.roots,"audit")
+            self.assertEqual(work.call_count,5)
+            row=[r for r in third["titles"] if r["type"]=="movie"][0]
+            self.assertNotIn("movie.nfo",row["missing"])
+
+    def test_fast_does_not_poison_full_cache(self):
+        with tag.contextlib.closing(tag.Library(root=self.movies,tv_root=self.tv,data_dir=tag.STATE)) as app:
+            app.fast=True
+            with patch.object(tag.e,"episode_print",side_effect=[[1],[2]]) as intro:
+                self.assertEqual(app.intro_print(self.video),[1])
+                self.assertEqual(intro.call_args.kwargs["seconds"],240)
+                app.fast=False
+                self.assertEqual(app.intro_print(self.video),[2])
+                self.assertEqual(intro.call_args.kwargs["seconds"],600)
+                app.fast=True
+                self.assertEqual(app.intro_print(self.video),[2])
+                self.assertEqual(intro.call_count,2)
+            with patch.object(tag.e,"tail_print",return_value=([4],1050)) as tail:
+                self.assertEqual(app.intro_print(self.video,True,1200),([4],1050))
+                self.assertEqual(tail.call_args.kwargs["seconds"],150)
+
+    def test_visual_gaps_and_repeat(self):
+        import visual
+        p=self.season/"Example S01E01.mkv"
+        p.write_bytes(b"fixture")
+        os.utime(p,(1,1))
+        with patch.object(tag.e,"video_duration",return_value=1200), \
+             patch.object(visual,"detect_intro",return_value=(40,44.5)) as intro, \
+             patch.object(visual,"detect_credits",return_value=1160) as credits:
+            result=tag.execute({"tv":str(self.tv)},"markers")
+            self.assertEqual(result["summary"]["created"],1,result)
+            self.assertEqual(p.with_suffix(".edl").read_text(),"40.00\t44.50\t3\n1160.00\t1200.00\t3\n")
+            tag.execute({"tv":str(self.tv)},"markers")
+            intro.assert_called_once()
+            credits.assert_called_once()
+
+    def test_visual_negative(self):
+        import visual as v
+        import numpy as np
+        self.assertFalse(v.title_hit(["Episode 1","BBC"],v.names("Example","Episode 1")))
+        self.assertTrue(v.title_hit(["Example"],v.names("Example (2023)","Pilot")))
+        black=np.zeros((v.H,v.W),dtype=np.uint8)
+        self.assertFalse(v.dark_card(black))
+        self.assertIsNone(v.credit_run([(t,black) for t in range(20)]))
+
+    def test_static_card_is_not_credits(self):
+        import visual as v
+        import numpy as np
+        x=np.zeros((v.H,v.W),dtype=np.uint8)
+        x[80:135,100:280:3]=255
+        with patch.object(v,"recognize",return_value=[["Produced by Example"]]*12):
+            self.assertIsNone(v.credit_run([(t,x) for t in range(12)]))
+
+    def test_partial_markers(self):
+        import visual as v
+        p=self.season/"Example S01E01.mkv"
+        p.write_bytes(b"fixture")
+        os.utime(p,(1,1))
+        (self.season.parent/"tvshow.nfo").write_text('<tvshow><uniqueid type="tvdb">12345</uniqueid></tvshow>')
+        answer={"intro":{"start":10,"end":28,"source":"TheIntroDB"}}
+        with patch.object(tag.e.Services,"intro_lookup",return_value=answer), \
+             patch.object(tag.e,"video_duration",return_value=1200), \
+             patch.object(v,"detect_intro",side_effect=AssertionError("already resolved")), \
+             patch.object(v,"detect_credits",return_value=1160):
+            result=tag.execute({"tv":str(self.tv)},"markers",fast=True)
+            self.assertEqual(result["summary"]["created"],1,result)
+            self.assertEqual(result["titles"][0]["detection"][0]["credits"],"visual")
+            self.assertEqual(result["titles"][0]["detection"][0]["intro"],"TheIntroDB")
+
+    def test_real_visual_fallback(self):
+        import visual as v
+        if not v.reader():
+            self.skipTest("OCR not installed")
+        from PIL import ImageDraw, ImageFont
+        font=ImageFont.load_default(size=34)
+        p=self.season/"Example S01E01.mkv"
+        data=[]
+        for t in range(75):
+            im=Image.new("L",(512,288),110 if t<54 else 0)
+            draw=ImageDraw.Draw(im)
+            if 9<=t<14:
+                draw.rectangle((0,0,512,288),fill=0)
+                draw.text((256,144),"Example",fill=255,font=font,anchor="mm")
+            if t>=54:
+                draw.text((256,110),["Produced by","Directed by","Casting by"][t//3%3],fill=255,font=font,anchor="mm")
+                draw.text((256,164),"Alice Winters",fill=255,font=font,anchor="mm")
+            data.append(im.tobytes())
+        subprocess.run(["ffmpeg","-v","error","-f","rawvideo","-pixel_format","gray","-video_size","512x288","-framerate","1","-i","pipe:0","-vf","fps=4","-c:v","ffv1","-g","4",str(p)],input=b"".join(data),check=True)
+        os.utime(p,(1,1))
+        result=tag.execute({"tv":str(self.tv)},"markers")
+        self.assertEqual(result["summary"]["created"],1,result)
+        times=p.with_suffix(".edl").read_text().splitlines()
+        self.assertEqual(len(times),2,result)
+        for row,expected in zip(times,[(9,14),(54,75)]):
+            for value,goal in zip(row.split(),expected):
+                self.assertAlmostEqual(float(value),goal,delta=1)
+
+    def test_real_pipeline(self):
+        season=self.season
+        for i in range(1,4):
+            v=season/('Demo S01E0%d.mkv'%i)
+            parts=[(10,40+i),(35,7),(70,20+i),(20,2)]
+            import random
+            clips=[]
+            for dur,seed in parts:
+                rng=random.Random(seed)
+                for j in range(dur*2):
+                    clips.append("anoisesrc=d=0.5:r=11025:seed=%d,bandpass=f=%d:w=%d:t=h"%(rng.randrange(1,999999),rng.randrange(200,4200),rng.randrange(200,1400)))
+            filters=';'.join(c+'[a%d]'%j for j,c in enumerate(clips))+';'+''.join('[a%d]'%j for j in range(len(clips)))+'concat=n=%d:a=1:v=0'%len(clips)
+            subprocess.run(['ffmpeg','-loglevel','error','-filter_threads','1','-f','lavfi','-i',filters,'-c:a','flac',str(v)],check=True)
+            os.utime(v,(1,1))
+
+        result=tag.execute({"tv":str(self.tv)},"markers")
+        self.assertEqual(result["summary"]["created"],3,result)
+        for path in season.glob("*.edl"):
+            segments=[list(map(float,line.split())) for line in path.read_text().splitlines()]
+            self.assertEqual(len(segments),2)
+            for actual,expected in zip(segments[0][:2]+segments[1][:2],[10,45,115,135]):
+                self.assertAlmostEqual(actual,expected,delta=3)
+
+    def test_detection(self):
+        # Non-musical synthetic noise. Exercise the actual probe, decoder and fingerprint binary.
+        video=self.season/"Example S01E01.mkv"
+        subprocess.run(["ffmpeg","-loglevel","error","-f","lavfi","-i","anoisesrc=d=42:seed=54","-c:a","flac",str(video)],check=True)
+        duration=tag.e.video_duration(video,self.root)
+        self.assertAlmostEqual(duration,42,delta=0.5)
+        self.assertGreater(len(tag.e.episode_print(video,self.root)),100)
+        self.assertGreater(len(tag.e.tail_print(video,duration,self.root)[0]),100)
+        for i in range(1,5):
+            v=self.season/f"Example S01E0{i}.mkv"
+            if i>1: v.write_bytes(b"fixture")
+            os.utime(v,(1,1))
+        old=v.with_suffix(".edl")
+        old.write_text("1\t3\t3\n")
+        import random
+        def series(seed,n):
+            rng=random.Random(seed)
+            return [rng.getrandbits(32) for _ in range(n)]
+        def prints(self,v,tail=False,duration=None):
+            values=series(v.name,4800)
+            if tail:
+                values[-300:]=series("outro",300)
+                return values,600
+            a=int(v.stem[-1])*150
+            values[a:a+350]=series("intro",350)
+            return values
+        with patch.object(tag.Library,"intro_print",prints), patch.object(tag.e,"video_duration",return_value=1200):
+            result=tag.execute({"tv":str(self.tv)},"markers")
+            self.assertEqual(result["summary"]["created"],3,result)
+            self.assertEqual(len(video.with_suffix(".edl").read_text().splitlines()),2)
+            self.assertEqual(old.read_text(),"1\t3\t3\n")
+            self.assertEqual(tag.execute({"tv":str(self.tv)},"markers")["summary"]["created"],0)
+
+if __name__=="__main__":
+    unittest.main()

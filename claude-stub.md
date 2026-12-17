@@ -1,0 +1,17 @@
+---
+name: tag
+description: Run Dave's standalone Tag media library skill for movie and TV metadata, artwork, clear logos and intro or credit markers. Use for /tag (audit, fill, complete, markers, logos, enrich, thumbs, progress, settings, doctor) and explicit Tag media library requests. Excludes Git tags and editing or deploying the Synology Tag application.
+---
+
+This is a discovery stub. The installation lives on the external drive and is shared with Codex; nothing is copied here.
+
+1. Verify external storage: python3 -B "/Volumes/Storage/AI Projects/tools/storage/external_run.py" status. Require UUID 2A0927D0-1DF5-4A5D-BB9D-7899ABAB3ED1; if the drive is missing, stop and tell Dave.
+2. Read and follow "/Volumes/Storage/AI Projects/projects/tag-skill/tag/SKILL.md". Where it says `./run` or `$tag`, that means the launcher "/Volumes/Storage/AI Projects/projects/tag-skill/run" and /tag. Never copy the project, runtime, credentials or .state anywhere else.
+3. Arguments after /tag go to the launcher unchanged:
+   - /tag (no arguments): run the launcher with no arguments. It uses the saved default action and saved media locations. When thumbnail folders are saved it then makes their missing thumbnails too (the "thumbs" part of the JSON), so a bare /tag does everything. If it answers setup_required, ask Dave which movie and/or TV parent folders and which default action to save; never infer them from examples, earlier chats or the Synology app.
+   - /tag audit | fill | complete | markers | logos | enrich: that action. --fast is passed through for complete and markers only when Dave says it.
+   - /tag progress, or Dave asking how Tag is doing: run the launcher's progress command and answer in plain words. It never stops or disturbs a run.
+   - /tag thumbs: hidden 16:9 thumbnails for videos in extra folders Dave names (launcher: thumbs --folder "/absolute/folder", repeated; --save only when he asks to remember them). See "Thumbnails for other video folders" in the shared SKILL.md.
+   - /tag settings: show the saved profile. /tag doctor: dependency and credential check (never print keys).
+4. Missing clear logos after fill, complete or logos: follow "Logo completion" in the shared SKILL.md. Dave's choice (2026-12-15): create them with the Runway connector (generate the title-only logo from the local poster/banner reference, then its background removal for real transparency), check spelling, edges and transparency, and install with the launcher's install-logo. If Runway is not connected, list the outstanding logos in the answer so Codex can generate them later.
+5. The Synology Tag application (projects/tag, the container on the NAS) and Codex's registration (~/.codex/skills/tag) are separate: do not modify, disable or uninstall either.

@@ -1,0 +1,147 @@
+# Tag skill
+
+A skill for AI assistants. It keeps a movie and TV library on your Mac or network drive tidy
+when you ask in plain words. For every movie, show and episode it adds what is missing:
+
+- **Details** (Kodi-style `.nfo` files): plot, cast, ratings, trailer links
+- **Posters and backgrounds** (`poster.jpg`, `fanart.jpg`), season posters and episode pictures
+- **Clear logos** (`clearlogo.png`), with a check that the lettering really is that title
+- **Intro and credit markers** for TV episodes (`.edl` files), found by listening to the
+  episodes and reading the title and credit frames on your Mac
+- **Thumbnails for other video folders:** a small hidden 16:9 picture beside each video
+
+Tag only adds what is missing. It never replaces a file you already have, never changes or
+uploads your videos, and nothing runs in the background: it works when you ask and then stops.
+The files use the names Kodi, Jellyfin, Emby and Plex (with local assets) understand.
+
+This is the assistant-driven sibling of [Tag](https://github.com/dsnyder-cloud/tag), the
+self-hosted app with a web page. You don't need the app to use the skill.
+
+## What you need
+
+- A **Mac with Apple silicon** (M1 or newer). The installer doesn't work on Intel Macs, Windows
+  or Linux (see "How it works" for a manual Linux setup).
+- An AI assistant that uses skills and can run commands on your Mac, such as:
+  - **Claude Code** (in the Terminal, or the Code tab of the Claude desktop app)
+  - **Codex** (OpenAI's coding assistant)
+- About 1 GB of free space for the skill's own tools.
+- **Free keys** from the three services Tag gets its information from (step 4 below).
+- A library with **one folder per movie** and, for shows, **one folder per show** with
+  `Season 1`, `Season 2`… folders inside and episode files named like `S01E02` or `1x02`.
+
+## Install (about 10 minutes)
+
+1. **Download the skill.** On this page, click the green **Code** button, then **Download ZIP**.
+   Open the ZIP, and move the `tag-skill` folder somewhere it can stay, for example your
+   Documents folder. If you know git, you can clone the repository instead.
+
+2. **Open Terminal.** Press Command + Space, type `Terminal` and press Return.
+
+3. **Run the installer.** Type `sh ` (with a space after it), drag the `install.sh` file
+   from the `tag-skill` folder into the Terminal window, and press Return.
+   It downloads Python, ffmpeg and a sound-matching tool into the skill's own folder, builds a
+   small text reader that uses your Mac's built-in text recognition, and adds the skill to
+   Claude Code and Codex. Everything it downloads stays in that folder.
+   If your Mac asks to install the "command line developer tools", click **Install**, wait
+   for it to finish, then run the installer again.
+
+4. **Add your keys.** Get your own API key from each of these (all free for personal use; check
+   each site's terms):
+   - [The Movie Database](https://www.themoviedb.org/settings/api) (movies)
+   - [TheTVDB](https://thetvdb.com/api-information) (TV shows and episodes)
+   - [fanart.tv](https://fanart.tv/get-an-api-key/) (clear logos and extra artwork)
+
+   The installer made a `keys` folder inside `tag-skill`. In it, make three plain text files,
+   each holding just the key: `tmdb_api_key`, `tvdb_api_key` and `fanart_api_key` (no `.txt`
+   ending). In TextEdit choose Format › Make Plain Text before saving. The keys stay on your
+   Mac; don't paste them into a chat.
+
+5. **Start a new chat** in your AI assistant and say "run tag doctor". It should report the
+   tools as found and the three keys as available.
+
+## Use it
+
+Ask in plain words and give the full location of your folders (drag a folder into the chat or
+Terminal to paste its location):
+
+- "Run a tag audit on /Volumes/Media/Movies and /Volumes/Media/TV Shows." A check only:
+  it reports what is missing and changes nothing. Start here.
+- "Run tag fill on those folders." Adds missing details, artwork and logos.
+- "Run tag markers on my TV folder." Adds intro and credit markers. This reads every episode,
+  so a large library takes hours the first time.
+- "Run tag complete." Fill and markers together.
+- "Save those folders and make complete my default." After that, just "run tag" does it.
+- "Make thumbnails for the videos in /Volumes/Media/Home Videos, and remember that folder."
+- "How is tag doing?" Works while a long run is going, without interrupting it.
+
+Good to know:
+
+- **Second runs are quick.** Tag remembers folders that haven't changed and skips them.
+- **Try a copy first.** Point Tag at a small test folder before your whole library.
+- **Missing logos.** When no service has a logo for a title, Tag lists it. An assistant that can
+  make images can create one from the poster and install it; otherwise the list tells you which
+  ones are outstanding.
+- **Don't scan a folder that is still downloading.** Files less than a minute old are left for
+  the next run.
+
+## Other AI assistants
+
+Any assistant that can read files and run commands on your Mac can use the skill. After step 3,
+tell it: "Read and follow the instructions in `<the tag-skill folder>/tag/SKILL.md`; its `./run`
+means `<the tag-skill folder>/run`." A chat that can't run commands on your Mac can't reach
+your folders.
+
+## Update or remove
+
+- **Update:** download the new ZIP and copy its contents over your `tag-skill` folder, keeping
+  your `keys`, `.state` and `.runtime` folders (`.state` holds your saved folders and scan
+  history; names starting with a dot are hidden in Finder: press Command + Shift + . to see them).
+  Run `install.sh` again.
+- **Remove:** delete the `tag-skill` folder, and the `tag` folders in `~/.claude/skills`
+  and `~/.codex/skills`. The files Tag added to your library stay.
+
+## How it works (for the curious)
+
+- `run` is the launcher. `./run doctor` checks tools and keys, `./run settings` shows saved
+  choices, `./run progress` reports on a run in progress, and the actions are `audit`, `fill`,
+  `logos`, `markers`, `complete`, `enrich` and `thumbs`:
+
+      ./run audit --movies "/absolute/Movies" --tv "/absolute/TV Shows"
+      ./run configure --default complete --movies "/absolute/Movies" --tv "/absolute/TV Shows"
+      ./run
+      ./run thumbs --folder "/absolute/Other Videos" --save
+
+  Folders given on the command line are used for that run only. `--target "/absolute/title
+  folder"` limits a run to one title, `--full` opens every folder again, and `--fast` (with
+  `markers` or `complete`) listens to shorter stretches of each episode.
+- Output is JSON. An exit status of 1 means there were issues to read, not that nothing was done.
+- Saved choices, scan history, sound fingerprints and backups live in `.state`; tools in
+  `.runtime`; keys in `keys`. None of them are in Git. Keys can also come from the files named
+  by `TMDB_API_KEY_FILE`, `TVDB_API_KEY_FILE` and `FANART_API_KEY_FILE`, or a folder named by
+  `TAG_KEYS_DIR`.
+- Services are sent titles, years and IDs only. Sound and picture analysis happens on your
+  Mac. The IMDb ratings download is for personal, non-commercial use.
+- Markers: Tag compares the sound at the start and end of a season's episodes to find the
+  shared theme, uses timing services as a fallback, and reads title and credit frames for
+  what is left. Stylised titles, cold opens and credits over action can be missed. Check a
+  few before relying on them. Existing marker files from other tools are kept.
+- Thumbnails: `video.mp4` gets `.video.mp4.jpg` beside it, 960 × 540 and under 500 KB, from a
+  frame about a tenth of the way in.
+- Linux: use Python 3.12 with Pillow, NumPy 2 and PyAV 17 (or micromamba with
+  `environment.yml`), ffmpeg, Chromaprint's `fpcalc` and Tesseract with English data on your
+  PATH, then use `run` directly and point your assistant at `tag/SKILL.md`.
+- Tests need no keys:
+  `PATH="$PWD/.runtime/env/bin:$PWD/.runtime/bin:$PATH" python3 -B -m unittest discover -s tests`
+- `codex-stub.md` and `claude-stub.md` are the maintainer's own setup notes; `install.sh` writes
+  your skill files.
+
+## Credits and licence
+
+The engine is derived from [Tag](https://github.com/dsnyder-cloud/tag) by David Snyder. A
+personal side project, shared as-is under the MIT licence (see `LICENSE`). It is not affiliated
+with fanart.tv, TMDB, TheTVDB or IMDb.
+
+Intro times that Tag can't find by listening come from TheIntroDB (theintrodb.org) and IntroDB
+(introdb.app); Tag sends them only a show's TheTVDB or IMDb id and the season and episode
+numbers. This product uses the TMDB API but is not endorsed or certified by TMDB. Metadata and
+artwork are also provided by TheTVDB (please consider supporting them) and fanart.tv.

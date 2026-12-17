@@ -1,0 +1,8 @@
+.runtime/
+.state/
+keys/
+.codex-storage/
+__pycache__/
+*.pyc
+local.json
+.DS_Store

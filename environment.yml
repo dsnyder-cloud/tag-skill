@@ -1,0 +1,9 @@
+name: tag
+channels: [conda-forge]
+dependencies:
+  - python=3.12
+  - pillow
+  - pyyaml
+  - ffmpeg
+  - numpy>=2,<3
+  - av>=17,<18

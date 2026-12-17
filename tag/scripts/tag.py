@@ -1,0 +1,834 @@
+"""One-shot Tag command. No daemon, network listener or preselected media path."""
+import argparse
+import concurrent.futures
+import contextlib
+import fcntl
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import subprocess
+import time
+from xml.etree import ElementTree as ET
+
+from PIL import Image
+import engine as e
+import visual
+
+BASE = Path(__file__).resolve().parents[2]
+STATE = BASE / ".state"
+CONFIG = STATE / "local.json"
+MODES = ("audit", "fill", "logos", "markers", "complete", "enrich")
+TOOLS = ("ffmpeg", "ffprobe", "fpcalc")
+
+
+def check_roots(roots):
+    if not roots or set(roots) - {"movie", "tv"}:
+        raise ValueError("Specify at least one movie or TV parent folder")
+    seen = []
+    for value in roots.values():
+        p = Path(value)
+        if not p.is_absolute() or p.resolve() != p or not p.is_dir() or p == Path(p.anchor):
+            raise ValueError(f"Unavailable or indirect library path: {p}")
+        if p.parts[1] == "Volumes" and (len(p.parts) < 4 or not os.path.ismount(Path("/Volumes") / p.parts[2])):
+            raise ValueError(f"Check the mounted volume for {p}")
+        for other in [BASE, STATE, *seen]:
+            if p.is_relative_to(other) or other.is_relative_to(p):
+                raise ValueError("Library folders must be separate from one another and Tag")
+        seen.append(p)
+
+
+def services():
+    s = e.Services()
+    keys = os.environ.get("TAG_KEYS_DIR")
+    if keys:
+        for name in e.KEY_NAMES:
+            s.key_files[name] = s.key_files[name] or str(Path(keys) / (name + "_api_key"))
+    return s
+
+
+def logo_bytes(data):
+    e.validate_png(data)
+    with Image.open(io.BytesIO(data)) as src:
+        if src.width * src.height > 24000000 or getattr(src, "is_animated", False):
+            raise ValueError("Oversized or animated logo")
+        image = src.convert("RGBA")
+    alpha = image.getchannel("A")
+    lo, hi = alpha.getextrema()
+    if lo > 5 or hi < 150 or sum(alpha.histogram()[128:]) < 100:
+        raise ValueError("Missing visible lettering or transparency")
+    image.putalpha(alpha.point(lambda x: 0 if x < 35 else x))
+    box = image.getchannel("A").getbbox()
+    image = image.crop(box)
+    scale = min(774 / image.width, 288 / image.height)
+    image = image.resize((max(1,round(image.width*scale)),max(1,round(image.height*scale))), Image.Resampling.LANCZOS)
+    out = Image.new("RGBA", (800,310))
+    out.alpha_composite(image, ((800-image.width)//2,(310-image.height)//2))
+    buf = io.BytesIO()
+    out.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def save_logo(app, m, data):
+    root, folder = app.show_dir(m)
+    data = logo_bytes(data)
+    if e.install_logo(root, m["folder"], app.data_dir, m["id"], data):
+        if (folder/"clearlogo.png").read_bytes() != data:
+            raise ValueError("Logo readback mismatch")
+        return True
+    return False
+
+
+def logo(app, m, row):
+    s = app.services
+    identity, _ = app.resolve(m)
+    fallback = None
+    for source in ("fanart.tv", "TMDB"):
+        try:
+            if source == "fanart.tv":
+                candidates = [c["url"] for c in s.artwork(identity, m["media_type"])
+                              if e.norm_lang(c["lang"]) in ("en","")]
+            else:
+                items = s.tmdb_images(identity, m["media_type"], m.get("tmdb_id")).get("logos") or []
+                candidates = ["https://image.tmdb.org/t/p/original"+i["file_path"]
+                    for i in sorted(items,key=lambda i:(i.get("iso_639_1")!="en", -e.number(i.get("width"))))
+                    if i.get("iso_639_1") in ("en",None,"") and re.fullmatch(r"/[\w.-]+\.png",i.get("file_path") or "")]
+            for url in candidates[:6]:
+                try:
+                    data = s.download(url) if source=="fanart.tv" else s.request(url, allowed={"image.tmdb.org"})
+                    logo_bytes(data)
+                    # Providers file alternate release titles under the same language. Read the lettering first.
+                    verdict, read = visual.logo_verdict(data, m.get("title") or Path(row["path"]).name)
+                    if verdict == "mismatch":
+                        row.setdefault("logo_rejected",[]).append({"source":source,"read":read[:80]})
+                        continue
+                    if verdict == "unknown" and visual.reader():
+                        fallback = fallback or (source, data)
+                        continue
+                    row["logo"] = source if save_logo(app,m,data) else "preserved"
+                    return
+                except (e.TagError, ValueError, OSError) as err:
+                    row["issues"].append(source+" logo: "+str(err))
+        except e.TagError as err:
+            if err.status != 404:
+                row["issues"].append(source+": "+str(err))
+    if fallback:
+        try:
+            row["logo"] = fallback[0] if save_logo(app,m,fallback[1]) else "preserved"
+            row["logo_check"] = "lettering not confirmed"
+            return
+        except (e.TagError, ValueError, OSError) as err:
+            row["issues"].append(fallback[0]+" logo: "+str(err))
+    row["logo"] = "review provider failure" if row["issues"] else "needs artwork"
+    row["references"] = [str(row_path) for name in ("poster.jpg","banner.jpg","fanart.jpg")
+        if (row_path:=Path(row["path"])/name).is_file() and not row_path.is_symlink()]
+
+
+class Library(e.App):
+    art_rejected = {}
+
+    def visual_fallback(self,video,state,need,show,info,hint):
+        duration=state["duration"]
+        for kind in ("intro","credits"):
+            if not need.get(kind):
+                continue
+            try:
+                if kind=="intro":
+                    match=visual.detect_intro(video,duration,show.get("title",""),
+                                              info.get("title",""),hint)
+                    if match and e.sane_intro(*match):
+                        state.update(state="marked",source="visual",start=match[0],end=match[1])
+                        need["intro"]=False
+                else:
+                    start=e.sane_credits(visual.detect_credits(video,duration),duration)
+                    if start is not None:
+                        state["credits"]={"state":"marked","source":"visual","start":start}
+                        need["credits"]=False
+            except (OSError,ValueError,subprocess.SubprocessError) as err:
+                self.visual_errors.append(f"{video.name} {kind}: {type(err).__name__}")
+                continue
+
+    def load_settings(self):
+        return {}
+
+    def manager_arrivals(self, now=None):
+        pass
+
+    def details_open(self,root,folder,name,tag,now):
+        p = Path(root)/folder/name
+        if not self.enrich and p not in self.created:
+            return None
+        opened = super().details_open(root,folder,name,tag,now)
+        if opened and (self.enrich or self.created[p] == hashlib.sha256(opened[0].encode()).digest()):
+            return opened
+
+    def details_write(self,movie,root,folder,name,tag,opened,details,label,now):
+        # SMB can finalize a timestamp after close. Only retry an identical input.
+        try:
+            return super().details_write(movie,root,folder,name,tag,opened,details,label,now)
+        except e.TagError as exc:
+            if exc.status != 409 or Path(root)/folder/name not in self.created:
+                raise
+            fresh = self.details_open(root,folder,name,tag,now)
+            if not fresh or fresh[0] != opened[0]:
+                raise
+            return super().details_write(movie,root,folder,name,tag,fresh,details,label,now)
+
+    def prefer_imdb(self, details):
+        imdb = details.get("uniqueid:imdb")
+        if imdb and self.services.imdb_ready():
+            details["rating"] = self.services.imdb_rating(imdb) or details.get("rating")
+        return details
+
+    def movie_details(self,*a,**kw):
+        return self.prefer_imdb(super().movie_details(*a,**kw))
+
+    def show_details(self,*a,**kw):
+        return self.prefer_imdb(super().show_details(*a,**kw))
+
+    def season_videos(self,*args):
+        return [p for p in super().season_videos(*args) if usable(p)]
+
+    def auto_art(self, movie_id, kind, season=None, episode=None):
+        """Banners carry lettering. Providers also file sister shows and alternate titles, so read them first."""
+        if kind not in ("banner","season-banner") or not visual.reader():
+            return super().auto_art(movie_id, kind, season, episode)
+        movie = self.get(movie_id)
+        root, folder, name = self.art_target(movie, kind, season, episode)
+        candidates = [] if e.file_version(root/folder/name) else self.art_options(movie_id, kind, season, episode)["candidates"][:6]
+        if not candidates:
+            return super().auto_art(movie_id, kind, season, episode)
+        fallback = None
+        for candidate in candidates:
+            data = self.services.download_fanart(candidate["url"])
+            rank, read = visual.banner_rank(data, movie.get("title") or "")
+            if rank == 0:
+                fallback = data
+                break
+            if rank == 1:
+                fallback = fallback or data
+            else:
+                self.art_rejected.setdefault(movie_id, []).append({"kind": kind, "read": read[:80]})
+        if not fallback:
+            return False
+        return True if self.save_art(movie_id, kind, fallback, season, episode, create_only=True) else "exists"
+
+    def by_seasons(self, m):
+        """Several series share the exact name: only one may contain every season found in the folder."""
+        _, show = self.show_dir(m)
+        local = {n for n in self.season_dirs(show) if n > 0}
+        local |= {n for p in show.iterdir() if usable(p) and (n:=e.episode_numbers(p.name)[0])}
+        same = [r for r in self.services.matches(m) if e.normalized(r["title"]) == e.normalized(m["title"])
+                and (not m.get("year") or r.get("year") == m["year"])]
+        if not local or len(same) < 2:
+            return None
+        fits = []
+        for r in same[:6]:
+            seasons = self.services.tvdb_series(r["tvdb_id"]).get("seasons") or []
+            official = {e.number(x.get("number"), -1) for x in seasons if isinstance(x, dict)
+                        and ((x.get("type") or {}).get("type") or "official") == "official"}
+            if local <= official:
+                fits.append(r["tvdb_id"])
+        return (fits[0], "seasons") if len(fits) == 1 else None
+
+    def resolve(self, m):
+        if m["id"] in self.resolved:
+            return self.resolved[m["id"]]
+        try:
+            value = super().resolve(m)
+        except e.TagError as err:
+            value = self.by_seasons(m) if err.status == 422 and m.get("media_type") == "tv" else None
+            if not value:
+                raise
+        self.resolved[m["id"]] = value
+        return value
+
+
+def usable(p):
+    return (not p.name.startswith((".","@")) and p.suffix.lower() in e.VIDEO_EXTENSIONS
+        and not p.is_symlink() and p.is_file()
+        and not re.search(r"(?i)(?:^|[ ._-])(sample|trailer|extras?)$",p.stem))
+
+
+def inventory(app,m):
+    root,folder = app.show_dir(m)
+    tv = m["media_type"]=="tv"
+    files = [folder/name for name in ("poster.jpg","fanart.jpg","clearlogo.png")]
+    seasons = {}
+    if tv:
+        files += [folder/"tvshow.nfo"]
+        dirs = app.season_dirs(folder)
+        numbers = set(dirs) | {e.episode_numbers(p.name)[0] for p in folder.iterdir() if usable(p)}
+        for n in sorted(numbers-{None}):
+            videos = app.season_videos(folder,dirs,n)
+            if videos:
+                seasons[n] = videos
+                files += [folder/app.season_art_name(folder,n,"poster")]
+                for p in videos:
+                    files += [p.with_suffix(".nfo"),p.with_name(p.stem+"-thumb.jpg"),p.with_suffix(".edl")]
+        videos = [p for group in seasons.values() for p in group]
+    else:
+        videos = [p for p in folder.iterdir() if usable(p)]
+        files.append(folder/app.nfo_target(m,"title")[2])
+    return folder,files,videos,seasons
+
+
+def validate(p):
+    if p.is_symlink() or not p.is_file() or p.stat().st_size==0:
+        raise ValueError("invalid file")
+    if p.suffix==".nfo":
+        if p.stat().st_size > e.MAX_NFO_BYTES:
+            raise ValueError("oversize XML")
+        data = p.read_bytes()
+        try:
+            root = ET.fromstring(data)
+        except ET.ParseError:
+            # Players accept metadata followed by plain provider links. Nothing else may follow the XML.
+            head, tail = re.fullmatch(rb"(.*</\w+\s*>)(.*)", data, re.S).groups() if b"</" in data else (data, b"")
+            if not tail.strip() or any(not re.fullmatch(rb"https?://\S+", line.strip()) for line in tail.split()):
+                raise
+            root = ET.fromstring(head)
+        if root.tag not in ("movie","tvshow","episodedetails","season"):
+            raise ValueError("unexpected XML root")
+    elif p.suffix==".edl":
+        for line in p.read_text().splitlines():
+            start,end,action = line.split()
+            if not 0 <= float(start) < float(end) or action!="3":
+                raise ValueError("unexpected marker")
+    else:
+        with Image.open(p) as im:
+            im.load()
+            if p.suffix==".png":
+                if im.format!="PNG" or im.size!=(800,310) or im.convert("RGBA").getchannel("A").getextrema()!=(0,255):
+                    raise ValueError("check logo size or transparency")
+            elif im.format!="JPEG":
+                raise ValueError("expected JPEG")
+
+
+def process(app,m,mode,source):
+    began=time.monotonic()
+    folder,files,videos,seasons = inventory(app,m)
+    before = {p:e.file_version(p) for p in files}
+    row = dict(id=m["id"],path=str(folder),type=m["media_type"],issues=[],seasons=len(seasons),videos=len(videos))
+    missing = [p for p in files if not before[p]]
+    now = time.time()
+    def attempt(fn):
+        try:
+            return fn()
+        except (e.TagError,ValueError,OSError,ET.ParseError) as err:
+            row["issues"].append(str(err))
+    if not videos:
+        row["issues"].append("No recognized videos")
+    elif mode!="audit" and any(not p.stat().st_size or now-p.stat().st_mtime<60 for p in videos):
+        row["issues"].append("Empty or recently modified video, retry after it settles")
+    elif mode!="audit" and any(p.is_symlink() for p in files):
+        row["issues"].append("Review symlinked sidecars")
+    elif mode!="audit" and any(re.search(r"(?i)s\d+e\d+[- ._]*(?:e|-\d)\d+",p.stem) or
+            e.episode_numbers(p.name)[0]!=n for n,group in seasons.items() for p in group):
+        row["issues"].append("Review multi-episode files or season numbering")
+    elif mode!="audit":
+        app.created = {}
+        app.enrich = mode=="enrich"
+        if mode=="install-logo":
+            row["logo"]="installed" if save_logo(app,m,source.read_bytes()) else "preserved"
+        elif mode!="markers" and (missing or app.enrich):
+            match = attempt(lambda:app.resolve(m))
+            if match:
+                row["match"]=match[0]
+                if mode in ("fill","complete"):
+                    result=attempt(lambda:app.fill(m))
+                    if result:
+                        row["filled"],row["unavailable"],errors=result
+                        row["issues"].extend(errors)
+                    if app.art_rejected.get(m["id"]):
+                        row["art_rejected"]=app.art_rejected[m["id"]]
+                if app.created or app.enrich:
+                    row["enriched"]=attempt(lambda:app.details_title(m,now))
+                if mode!="enrich" and folder/"clearlogo.png" in missing:
+                    attempt(lambda:logo(app,m,row))
+        if mode in ("markers","complete") and seasons:
+            if not e.credits_listening_available():
+                row["issues"].append("Missing local detection tools")
+            else:
+                show=dict(m)
+                if (folder/"tvshow.nfo").is_file():
+                    show.update(e.read_nfo(folder/"tvshow.nfo","tv"))
+                app.visual_errors=[]
+                row["detection"]=[]
+                for n,group in seasons.items():
+                    due={v:need for v in group if (need:=app.intro_work(v,now))}
+                    if due and attempt(lambda:app.intro_season(show,n,group,due,now)) is False:
+                        row["issues"].append("Detection provider requested a pause")
+                        break
+                    for v in due:
+                        d=app.intro_get(v) or {}
+                        row["detection"].append({"video":v.name,"intro":d.get("source"),
+                            "credits":(d.get("credits") or {}).get("source")})
+                row["issues"].extend(app.visual_errors)
+    row["created"]=[]
+    row["missing"]=[]
+    # A sidecar that already passed keeps its result until its size or timestamp changes.
+    # Reading every picture again over a network share made each audit as slow as the first.
+    checked=getattr(app,"checked",None)
+    known=lambda p,version: checked is not None and checked.get(str(p))==version
+    versions={p:e.file_version(p) for p in files}
+    app.last_files=files
+    if hasattr(app,"seen_files"):
+        app.seen_files.update(files)
+    todo=[p for p in files if (v:=versions[p]) and (not before[p] or before[p]!=v or (mode=="audit" and not known(p,v)))]
+    def verdict(p):
+        try:
+            validate(p)
+        except Exception as exc:
+            return exc
+    pool=getattr(app,"pool",None)
+    results=dict(zip(todo,pool.map(verdict,todo) if pool and len(todo)>1 else map(verdict,todo)))
+    for p in files:
+        name=str(p.relative_to(folder))
+        version=versions[p]
+        if not version:
+            row["missing"].append(name)
+        elif p in results:
+            try:
+                if results[p] is not None:
+                    if checked is not None:
+                        checked.pop(str(p),None)
+                    raise results[p]
+                if checked is not None and e.file_version(p)==version:
+                    checked[str(p)]=version
+                if not before[p]:
+                    row["created"].append(name)
+            except Exception as exc:
+                row["issues"].append(f"{name}: {exc}")
+    row["seconds"]=round(time.monotonic()-began,2)
+    return row
+
+
+def progress_paths(kind=""):
+    return STATE/f"progress{kind}.json", STATE/f"progress{kind}-created.log"
+
+
+class Progress:
+    """A small record of the current run, read by `./run progress` while the run continues."""
+    def __init__(self,mode,roots,target,kind=""):
+        self.data={"action":mode,"roots":roots,"target":target,"pid":os.getpid(),"started":time.time(),"stage":"reading folders",
+                   "done":0,"total":None,"unchanged":0,"created":0,"issues":0,"current":None,"recent":[]}
+        self.last=0
+        self.file,self.log=progress_paths(kind)
+        self.log.write_text("")
+        self.write(force=True)
+
+    def write(self,force=False,**changes):
+        self.data.update(changes)
+        now=time.time()
+        if not force and now-self.last<0.5:
+            return
+        self.last=now
+        self.data["updated"]=now
+        try:
+            temporary=self.file.with_name(self.file.name+".tmp")
+            temporary.write_text(json.dumps(self.data,ensure_ascii=False))
+            os.replace(temporary,self.file)
+        except OSError:
+            pass  # a progress note must never stop the run
+
+    def title(self,row):
+        d=self.data
+        d["done"]+=1
+        d["unchanged"]+=bool(row.get("unchanged"))
+        d["issues"]+=len(row["issues"])
+        if row["created"]:
+            d["created"]+=len(row["created"])
+            lines=[str(Path(row["path"])/name) for name in row["created"]]
+            d["recent"]=(d["recent"]+lines)[-10:]
+            try:
+                with self.log.open("a") as log:
+                    log.write("".join(line+"\n" for line in lines))
+            except OSError:
+                pass
+        self.write(force=bool(row["created"]))
+
+
+def progress_report(kind=""):
+    file,log=progress_paths(kind)
+    try:
+        d=json.loads(file.read_text())
+    except (OSError,ValueError):
+        return {"running":False,"note":"No run has been recorded yet"}
+    with (STATE/("lock"+kind)).open("a") as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            running=False
+        except OSError:
+            running=True
+    end=time.time() if running else d.get("updated",d["started"])
+    d["running"]=running
+    if not running and d["stage"]!="finished":
+        d["stage"]="stopped before finishing"
+    d["minutes"]=round((end-d["started"])/60,1)
+    d["started"]=time.strftime("%Y-%m-%d %H:%M:%S",time.localtime(d["started"]))
+    d["updated"]=time.strftime("%Y-%m-%d %H:%M:%S",time.localtime(d.get("updated",end)))
+    if d.get("total"):
+        d["percent"]=round(100*d["done"]/d["total"],1)
+    d["created_list"]=str(log)
+    d.pop("pid",None)
+    return d
+
+
+THUMB_BOX = (960, 540)      # always 16:9
+THUMB_LIMIT = 500 * 1024    # bytes
+THUMB_AT = (0.10, 0.25, 0.45)  # fractions of the running time; later ones only when a frame is nearly black
+
+
+def thumb_name(video_name):
+    return "."+video_name+".jpg"
+
+
+def thumb_folders(values):
+    """Extra video folders for thumbnails: absolute, present and outside Tag itself."""
+    out=[]
+    for value in values:
+        p=Path(value)
+        if not p.is_absolute() or p.resolve()!=p or not p.is_dir() or p==Path(p.anchor):
+            raise ValueError(f"Unavailable or indirect folder: {p}")
+        if p.parts[1]=="Volumes" and (len(p.parts)<4 or not os.path.ismount(Path("/Volumes")/p.parts[2])):
+            raise ValueError(f"Check the mounted volume for {p}")
+        if any(p.is_relative_to(o) or o.is_relative_to(p) for o in (BASE,STATE,*out)):
+            raise ValueError("Thumbnail folders must be separate from one another and Tag")
+        out.append(p)
+    return out
+
+
+def thumb_videos(root):
+    """(video path, folder) for each video with no thumbnail yet. Hidden, recycle and system folders are skipped."""
+    waiting,have,recent=[],0,0
+    stack=[Path(root)]
+    now=time.time()
+    while stack:
+        folder=stack.pop()
+        try:
+            entries=list(os.scandir(folder))
+        except OSError:
+            continue
+        names={x.name for x in entries}
+        for x in sorted(entries,key=lambda x:x.name.lower()):
+            if x.name.startswith((".","#","@")):
+                continue
+            if x.is_dir(follow_symlinks=False):
+                stack.append(Path(x.path))
+            elif x.is_file(follow_symlinks=False) and Path(x.name).suffix.lower() in e.VIDEO_EXTENSIONS-{".iso"}:
+                if thumb_name(x.name) in names:
+                    have+=1
+                elif now-x.stat().st_mtime<120:
+                    recent+=1  # may still be copying
+                else:
+                    waiting.append(Path(x.path))
+    return waiting,have,recent
+
+
+def thumb_frame(video,at):
+    """One key frame near `at` seconds as a PIL image, already scaled down by ffmpeg.
+    Non-square pixels (a vertical clip stored in a wide frame) are made square first, or the picture comes out stretched."""
+    command=["ffmpeg","-nostdin","-v","error","-skip_frame","nokey","-ss",f"{at:.2f}","-i",str(video),"-map","0:v:0","-frames:v","1",
+             "-vf","scale='max(2,trunc(iw*sar/2)*2)':ih,setsar=1,scale=960:960:force_original_aspect_ratio=decrease:force_divisible_by=2","-f","image2pipe","-c:v","mjpeg","-q:v","3","-"]
+    done=subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=120)
+    if done.returncode or not done.stdout:
+        return None
+    with Image.open(io.BytesIO(done.stdout)) as im:
+        return im.convert("RGB")
+
+
+def thumb_compose(frame):
+    """A 960 x 540 picture. Wider frames lose their sides; narrower and vertical ones sit on a blurred copy of themselves."""
+    from PIL import ImageFilter, ImageOps
+    w,h=THUMB_BOX
+    if frame.width*h>=frame.height*w:
+        return ImageOps.fit(frame,THUMB_BOX,Image.LANCZOS)
+    back=ImageOps.fit(frame,THUMB_BOX,Image.BILINEAR).filter(ImageFilter.GaussianBlur(24)).point(lambda v:v*0.55)
+    front=ImageOps.contain(frame,THUMB_BOX,Image.LANCZOS)
+    back.paste(front,((w-front.width)//2,(h-front.height)//2))
+    return back
+
+
+def thumb_bytes(video):
+    probe=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",str(video)],
+                         stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=120)
+    try:
+        length=float(probe.stdout.decode("ascii","replace").strip())
+    except ValueError:
+        length=0
+    best=None
+    for part in THUMB_AT if length>0 else (0,):
+        frame=thumb_frame(video,length*part)
+        if frame is None:
+            continue
+        light=sum(frame.convert("L").resize((32,18)).tobytes())/576
+        if best is None or light>best[0]:
+            best=(light,frame)
+        if light>=24:  # not a black or fading frame
+            break
+    if best is None and length>0:
+        frame=thumb_frame(video,0)
+        best=(0,frame) if frame is not None else None
+    if best is None:
+        raise ValueError("No picture could be read")
+    picture=thumb_compose(best[1])
+    for quality in (85,75,65,50,35):
+        out=io.BytesIO()
+        picture.save(out,"JPEG",quality=quality,optimize=True)
+        if out.tell()<=THUMB_LIMIT:
+            return out.getvalue()
+    raise ValueError("Thumbnail stayed over the size limit")
+
+
+def thumb_save(root,video,data):
+    """Create the hidden sidecar. Never replaces: a file that appeared meanwhile stays."""
+    name=thumb_name(video.name)
+    directory_fd=e.open_movie_directory(root,video.parent)
+    temporary=".tag-"+os.urandom(8).hex()+".tmp"
+    try:
+        fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644,dir_fd=directory_fd)
+        with os.fdopen(fd,"wb") as output:
+            output.write(data)
+        try:
+            e.publish_new(temporary,name,directory_fd)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary,dir_fd=directory_fd)
+        os.close(directory_fd)
+
+
+def thumbs(folders,workers=4):
+    """Hidden 16:9 thumbnails (.name.ext.jpg) beside videos in extra folders. Only missing ones are made."""
+    if not all(shutil.which(t) for t in ("ffmpeg","ffprobe")):
+        raise ValueError("ffmpeg and ffprobe are needed for thumbnails")
+    roots=thumb_folders(folders)
+    started=time.time()
+    progress=Progress("thumbs",{"folders":[str(p) for p in roots]},None,kind="-thumbs")
+    report={"action":"thumbs","folders":[],"failed":[]}
+    jobs=[]
+    for root in roots:
+        waiting,have,recent=thumb_videos(root)
+        report["folders"].append({"path":str(root),"videos":len(waiting)+have+recent,"already":have,"too_new":recent,"created":0})
+        jobs+=[(root,video,report["folders"][-1]) for video in waiting]
+    progress.write(force=True,stage="working",total=len(jobs))
+    def one(job):
+        root,video,row=job
+        try:
+            return job,thumb_save(root,video,thumb_bytes(video)),None
+        except Exception as err:
+            return job,False,str(err) if isinstance(err,(OSError,ValueError,e.TagError)) else type(err).__name__
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        for (root,video,row),made,problem in pool.map(one,jobs):
+            if problem:
+                report["failed"].append([str(video),problem])
+            row["created"]+=bool(made)
+            progress.data["current"]=str(video.parent)
+            progress.title({"path":str(video.parent),"created":[thumb_name(video.name)] if made else [],"issues":[problem] if problem else []})
+    progress.write(force=True,stage="finished",current=None)
+    report["summary"]={"videos":sum(r["videos"] for r in report["folders"]),"created":sum(r["created"] for r in report["folders"]),
+                       "already":sum(r["already"] for r in report["folders"]),"issues":len(report["failed"]),
+                       "seconds":round(time.time()-started,1)}
+    return report
+
+
+def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=2,full=False):
+    check_roots(roots)
+    if target is not None and (not target.strip() or not Path(target).is_absolute()):
+        raise ValueError("Use an exact absolute title path")
+    key=hashlib.sha256(json.dumps(roots,sort_keys=True).encode()).hexdigest()[:20]
+    state=STATE/key
+    report={"action":mode,"roots":roots,"titles":[],"issues":[]}
+    progress=Progress(mode,roots,target)
+    with contextlib.closing(Library(root=roots.get("movie",state/"disabled"),tv_root=roots.get("tv",False),
+                                   data_dir=state,auto_fetch=False,services=provider or services())) as app:
+        app.resolved={}
+        app.art_rejected={}
+        checked_path=state/"checked.json"
+        try:
+            app.checked=json.loads(checked_path.read_text()) if checked_path.is_file() else {}
+        except (OSError,ValueError):
+            app.checked={}
+        app.pool=concurrent.futures.ThreadPoolExecutor(8)
+        # Title folders whose own and season folders are unchanged are not opened again. --full reads everything.
+        folders=state/"folders.json"
+        try:
+            old=json.loads(folders.read_text()) if folders.is_file() and not full else {}
+        except (OSError,ValueError):
+            old={}
+        for record in old.values():  # rows remembered before banners were dropped
+            row=record.get("row") if isinstance(record,dict) else None
+            if row and row.get("missing"):
+                row["missing"]=[name for name in row["missing"] if not name.lower().endswith("banner.jpg")]
+        app.folder_cache={"old":old,"new":{},"hits":set()}
+        app.seen_files=set()
+        app.fast=fast
+        app.workers=workers
+        if mode in ("complete","markers"):
+            report["timing_priority"]="short local windows" if fast else "local"
+            report["visual_reader"]=visual.reader()
+            if not visual.reader() and "tv" in roots:
+                report["issues"].append("No local OCR tool. Visual detection unavailable.")
+        app.settings["libraries"]=[{"path":p,"type":k} for k,p in roots.items()]
+        app.scan()
+        if app.scan_error:
+            report["issues"].append(app.scan_error)
+        items=[m for m in app._all() if m.get("active") and (target is None or target == str(app.item_root(m)/m["folder"]))
+               and not (app.library_errors.get(str(app.item_root(m))) and mode!="audit")]
+        progress.write(force=True,stage="working",total=len(items))
+        for m in items:
+            progress.write(force=True,current=m["folder"])
+            try:
+                place=str(app.item_root(m)/m["folder"])
+                record=app.folder_cache["new"].get(place) or {}
+                row=record.get("row") if place in app.folder_cache["hits"] else None
+                reuse=row and (row["checked"] if mode=="audit" else mode in ("fill","logos","markers","complete") and not row["missing"] and not row["issues"])
+                if reuse:
+                    app.seen_files.update(Path(x) for x in record.get("files",[]))
+                    row={**{k:v for k,v in row.items() if k!="checked"},"created":[],"seconds":0.0,"unchanged":True}
+                else:
+                    row=process(app,m,mode,source)
+                    if record and mode in ("audit","fill","logos","markers","complete") and not row["created"] and "detection" not in row:
+                        record["row"]={**{k:row[k] for k in ("id","path","type","issues","seasons","videos","missing")},"checked":mode=="audit"}
+                        record["files"]=[str(x) for x in app.last_files]
+                    elif record:
+                        record.pop("row",None)
+                report["titles"].append(row)
+                progress.title(row)
+            except Exception as err:
+                progress.data["done"]+=1
+                progress.data["issues"]+=1
+                report["issues"].append([m["folder"],str(err) if isinstance(err,(OSError,e.TagError,ValueError)) else type(err).__name__])
+        app.pool.shutdown()
+        if target is None:  # entries for sidecars that are gone leave with a full run
+            seen={str(p) for p in app.seen_files}
+            app.checked={k:v for k,v in app.checked.items() if k in seen}
+        for path,data in ((checked_path,app.checked),(folders,app.folder_cache["new"])):
+            temporary=path.with_name(path.name+".tmp")
+            temporary.write_text(json.dumps(data))
+            os.replace(temporary,path)
+    progress.write(force=True,stage="finished",current=None)
+    if target and not report["titles"]:
+        report["issues"].append("Target not found or skipped")
+    rows=report["titles"]
+    report["summary"]={k:sum(r["type"]==k for r in rows) for k in ("movie","tv")}
+    report["summary"].update(episodes=sum(r["videos"] for r in rows if r["type"]=="tv"),
+        seasons=sum(r["seasons"] for r in rows),created=sum(len(r["created"]) for r in rows),
+        issues=len(report["issues"])+sum(len(r["issues"]) for r in rows))
+    return report
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs"))
+    parser.add_argument("--default",choices=MODES)
+    parser.add_argument("--movies")
+    parser.add_argument("--tv")
+    parser.add_argument("--target",help="One exact absolute title path from the current audit")
+    parser.add_argument("--source",type=Path)
+    parser.add_argument("--folder",action="append",help="With thumbs: an extra video folder. Repeat for more")
+    parser.add_argument("--save",action="store_true",help="With thumbs: remember the given folders")
+    parser.add_argument("--fast",action="store_true",help="Fingerprint the first 240 and last 150 seconds instead of 600 each")
+    parser.add_argument("--full",action="store_true",help="Open every title folder again, including unchanged ones")
+    parser.add_argument("--workers",type=int,choices=(1,2),default=2,help="Parallel fingerprint readers")
+    args=parser.parse_args()
+    if args.fast and args.mode not in ("complete","markers"):
+        parser.error("--fast requires an explicit complete or markers action")
+    roots={k:v for k,v in (("movie",args.movies),("tv",args.tv)) if v is not None}
+    config=json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    if args.mode=="progress":
+        parser.error("progress takes no options")
+    if args.mode=="doctor":
+        s=services()
+        return {"visual_reader":visual.reader(),"tools":{t:shutil.which(t) for t in TOOLS},"keys_available":{k:bool(s.key(k)) for k in e.KEY_NAMES},
+                "python":sys.version.split()[0],"configured":bool(config)}
+    if args.mode=="thumbs":
+        if roots or args.target or args.source or args.default or args.fast:
+            parser.error("thumbs takes only --folder and --save")
+        folders=args.folder or config.get("thumb_folders")
+        if not folders or (args.save and not args.folder):
+            return {"setup_required":True,"paths":"Extra video folders for thumbnails, as --folder"}
+        for folder in thumb_folders(folders):  # the libraries have their own artwork
+            if any(folder.is_relative_to(r) or Path(r).is_relative_to(folder) for r in (config.get("roots") or {}).values()):
+                parser.error("Thumbnail folders must be outside the Movies and TV Shows folders")
+        if args.save:
+            config={**config,"thumb_folders":[str(p) for p in thumb_folders(folders)]}
+            temp=CONFIG.with_suffix(".new")
+            temp.write_text(json.dumps(config,indent=2)+"\n")
+            temp.replace(CONFIG)
+        return thumbs(folders)
+    if args.folder or args.save:
+        parser.error("--folder and --save belong to thumbs")
+    if args.mode=="settings":
+        return config or {"setup_required":True}
+    if args.mode=="configure":
+        if not roots or not args.default or args.target or args.source:
+            parser.error("Supply all desired roots and --default together")
+        check_roots(roots)
+        config={**{k:v for k,v in config.items() if k=="thumb_folders"},"roots":roots,"default":args.default}
+        temp=CONFIG.with_suffix(".new")
+        temp.write_text(json.dumps(config,indent=2)+"\n")
+        temp.replace(CONFIG)
+        return config
+    if args.default or (roots and not args.mode):
+        parser.error("Use configure to save a default, or specify a one-time action with paths")
+    if args.target is not None and not args.mode:
+        parser.error("Specify an action with --target")
+    mode=args.mode or config.get("default")
+    if mode is not None and mode not in (*MODES,"install-logo"):
+        parser.error("Invalid default action")
+    roots=roots or config.get("roots")
+    if not roots or not mode:
+        return {"setup_required":True,"choose_default":MODES,"paths":"Movies and/or TV parent folders"}
+    if mode=="install-logo":
+        if not args.target or not args.source or not args.source.is_absolute() or args.source.stat().st_size>e.MAX_IMAGE_BYTES:
+            parser.error("install-logo needs --target and an absolute --source PNG up to 20 MiB")
+    elif args.source:
+        parser.error("Use --source only with install-logo")
+    result=execute(roots,mode,args.target,args.source,fast=args.fast,workers=args.workers,full=args.full)
+    if args.mode is None and config.get("thumb_folders"):  # a bare run does everything saved: the libraries, then the thumbnails
+        result["thumbs"]=saved_thumbs(config["thumb_folders"])
+    return result
+
+
+def saved_thumbs(folders):
+    try:
+        with (STATE/"lock-thumbs").open("a") as lock:
+            try:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except OSError:
+                return {"skipped":"Thumbnails are already running"}
+            return thumbs(folders)
+    except (ValueError,OSError,e.TagError) as err:
+        return {"error":str(err)}
+
+
+if __name__=="__main__":
+    os.umask(0o077)
+    STATE.mkdir(exist_ok=True)
+    if sys.argv[1:]==["progress"]:  # answered without the lock, so a run in progress is not disturbed
+        result=progress_report()
+        if progress_paths("-thumbs")[0].exists():
+            result["thumbs"]=progress_report("-thumbs")
+        print(json.dumps(result,ensure_ascii=False,indent=2))
+        sys.exit(0)
+    if sys.argv[1:] in (["settings"],["doctor"]):  # read-only, so they answer during a run too
+        print(json.dumps(main(),ensure_ascii=False,indent=2))
+        sys.exit(0)
+    try:
+        # Thumbnails for extra folders touch nothing a library run uses, so they have their own lock.
+        with (STATE/("lock-thumbs" if sys.argv[1:2]==["thumbs"] else "lock")).open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            result=main()
+            print(json.dumps(result,ensure_ascii=False,indent=2))
+            if result.get("summary",{}).get("issues"):
+                sys.exit(1)
+    except (ValueError,OSError,e.TagError) as err:
+        sys.exit(str(err))

@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+base="$PWD"
+if [ "$base" = "/Volumes/Storage/AI Projects/projects/tag-skill" ]; then
+  python3 -B "../../tools/storage/external_run.py" status >/dev/null
+  export TAG_KEYS_DIR="${TAG_KEYS_DIR:-$base/../../credentials/tag}"
+fi
+# Everyone else: provider keys live in the keys folder beside this file (never in Git).
+export TAG_KEYS_DIR="${TAG_KEYS_DIR:-$base/keys}"
+export PATH="$base/.runtime/bin:$base/.runtime/env/bin:$PATH"
+export PYTHONDONTWRITEBYTECODE=1
+mkdir -p "$base/.runtime/tmp"
+export TMPDIR="$base/.runtime/tmp"
+exec python3 -B "$base/tag/scripts/tag.py" "$@"

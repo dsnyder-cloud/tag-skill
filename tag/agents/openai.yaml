@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tag"
+  short_description: "Manage movie and TV metadata, artwork and skip markers"
+  default_prompt: "Run $tag with my saved action and media folders."
