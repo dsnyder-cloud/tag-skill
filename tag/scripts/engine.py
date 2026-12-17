@@ -774,8 +774,12 @@ def scan_movies(root, prefix="movie/", cache=None):
                 movies.append(known)
                 return
             mark = folder_mark(folder)
-            entries = sorted(folder.iterdir(), key=lambda p: p.name.casefold())
-            files = [p for p in entries if not p.is_symlink() and p.is_file() and not p.name.startswith((".", "@"))]
+            # The listing itself says what is a file or a folder: asking the share again for each of several hundred
+            # title folders took minutes on a busy network drive.
+            with os.scandir(folder) as listed:
+                kinds = {item.name: ("link" if item.is_symlink() else "dir" if item.is_dir(follow_symlinks=False) else "file" if item.is_file(follow_symlinks=False) else "") for item in listed}
+            entries = sorted((folder / name for name in kinds), key=lambda p: p.name.casefold())
+            files = [p for p in entries if kinds[p.name] == "file" and not p.name.startswith((".", "@"))]
             videos = [p for p in files if p.suffix.lower() in VIDEO_EXTENSIONS]
             nfos = sorted([p for p in files if p.suffix.lower() == ".nfo" and p.name.lower() != "tvshow.nfo"], key=lambda p: (p.name.lower() != "movie.nfo", p.name.casefold()))
             if videos or nfos:
@@ -804,7 +808,7 @@ def scan_movies(root, prefix="movie/", cache=None):
                     folder_remember(cache, folder, {".": mark}, movies[-1])
                     return
             for entry in entries:
-                if entry.name.casefold() not in {"extras","sample","samples","trailers","featurettes","behind the scenes"} and not entry.name.startswith((".", "@")) and not entry.is_symlink() and entry.is_dir():
+                if entry.name.casefold() not in {"extras","sample","samples","trailers","featurettes","behind the scenes"} and not entry.name.startswith((".", "@")) and kinds[entry.name] == "dir":
                     visit(entry, depth + 1)
         except (OSError, TagError) as exc:
             errors.append("Unable to read folder: " + str(folder.relative_to(root)))
@@ -816,9 +820,9 @@ def scan_tv(root, prefix="tv/", cache=None):
     root = Path(root).absolute()
     safe_directory(root, root)
     shows, errors = [], []
-    for folder in sorted(root.iterdir(), key=lambda p: p.name.casefold()):
-        if folder.name.startswith((".", "@")) or folder.is_symlink() or not folder.is_dir():
-            continue
+    with os.scandir(root) as listed:
+        shows_listed = [root / item.name for item in listed if not item.name.startswith((".", "@")) and item.is_dir(follow_symlinks=False)]
+    for folder in sorted(shows_listed, key=lambda p: p.name.casefold()):
         if re.fullmatch(r"(?i)(?:season[ ._-]*\d+|s\d{1,2}|specials)", folder.name):
             continue
         try:
