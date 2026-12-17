@@ -8,6 +8,7 @@ import os
 from pathlib import Path, PurePosixPath
 import secrets
 import subprocess
+import sys
 import threading
 import time
 
@@ -17,6 +18,35 @@ CATCH_UP = 3600    # ask the managers what was imported, in case a message was l
 TRIES = 12
 PORT = 8793
 FULL = "(full run)"   # the queue entry for a regular run of everything
+AWAY = "the folder is not there (is the media share connected?)"
+ALERT_GAP = 6 * 3600   # the same problem is reported at most this often
+
+
+def shares():
+    """{mount point: address} for the network shares connected now (macOS)."""
+    out = {}
+    if sys.platform != "darwin":
+        return out
+    try:
+        text = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return out
+    for line in text.splitlines():
+        source, found, rest = line.partition(" on ")
+        place, bracket, kind = rest.rpartition(" (")
+        if found and bracket and kind.startswith("smbfs") and source.startswith("//"):
+            out[place] = "smb:" + source
+    return out
+
+
+def reconnect(address):
+    """Ask macOS to connect a share again, with the sign-in it has saved."""
+    if sys.platform != "darwin" or '"' in address or "\\" in address:
+        return False
+    try:
+        return subprocess.run(["/usr/bin/osascript", "-e", 'mount volume "%s"' % address], capture_output=True, timeout=120).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def local_folder(roots, kind, remote):
@@ -39,8 +69,9 @@ def hook_folder(roots, payload):
 
 
 class Listener:
-    def __init__(self, state, roots, run, imports, clock=time.time, settings=lambda: {}):
-        self.settings = settings
+    def __init__(self, state, roots, run, imports, clock=time.time, settings=lambda: {}, notify=lambda text: None,
+                 heal=lambda: [], shares=shares, reconnect=reconnect):
+        self.settings, self.notify, self.heal, self.shares, self.reconnect = settings, notify, heal, shares, reconnect
         self.file, self.roots, self.run, self.imports, self.clock = Path(state) / "listen.json", roots, run, imports, clock
         self.lock = threading.Lock()
         try:
@@ -61,6 +92,77 @@ class Listener:
 
     def note(self, text):
         self.data["log"] = (self.data["log"] + [time.strftime("%Y-%m-%d %H:%M:%S ") + text])[-40:]
+
+    def alert(self, key, text):
+        """Tell the person about a problem, the same one at most every six hours. Nothing happens without an alert command."""
+        now = self.clock()
+        with self.lock:
+            sent = self.data.setdefault("alerts", {})
+            if now - sent.get(key, 0) < ALERT_GAP:
+                return
+            sent[key] = now
+        result = self.notify("Tag: " + text)
+        with self.lock:
+            if result is not None:
+                self.note(("alert sent: " if result else "alert could not be sent: ") + text.splitlines()[0][:120])
+            self.save()
+
+    def care(self):
+        """Hourly: keep Tag's webhook pointing at this computer, remember the shares, send the daily summary."""
+        try:
+            changed = self.heal()
+            if changed:
+                with self.lock:
+                    self.note("this computer's address changed; updated the webhook in " + " and ".join(changed))
+        except Exception as err:
+            with self.lock:
+                self.note("could not check the webhook address: " + str(err)[:100])
+        mounted = self.shares()
+        roots = [str(v) for v in self.roots().values()]
+        with self.lock:
+            known = self.data.setdefault("shares", {})
+            for place, address in mounted.items():
+                if any(root == place or root.startswith(place + "/") for root in roots):
+                    known[place] = address
+            self.save()
+        self.mend()
+        command_set = self.settings().get("notify")
+        if command_set and self.data.get("hello") != command_set:
+            if self.notify("Tag: alerts are on\nThis is the one-time test. From now on Tag writes here only when something goes wrong"
+                           + (", plus the daily summary." if self.settings().get("daily_summary") else ".")):
+                with self.lock:
+                    self.data["hello"] = command_set
+                    self.note("alert test sent")
+                    self.save()
+        today = time.strftime("%Y-%m-%d", time.localtime(self.clock()))
+        if command_set and self.settings().get("daily_summary") and self.data.get("summary_day") != today and time.localtime(self.clock()).tm_hour >= 8:
+            first = "summary_day" not in self.data
+            with self.lock:
+                self.data["summary_day"] = today
+                day = [line for line in self.data["log"] if self.clock() - time.mktime(time.strptime(line[:19], "%Y-%m-%d %H:%M:%S")) < 86400]
+                self.save()
+            if not first:
+                done = sum(" done: " in line for line in day)
+                failed = sum(" gave up: " in line for line in day)
+                self.notify("Tag: daily summary\nIn the last 24 hours: %d import(s) handled, %d problem(s)%s." % (
+                    done, failed, ", %d waiting" % len(self.data["queue"]) if self.data["queue"] else ""))
+
+    def mend(self):
+        """Connect a media share again when a saved library folder has gone missing. True when one came back."""
+        roots = [str(v) for v in self.roots().values()]
+        back = False
+        for place, address in list((self.data.get("shares") or {}).items()):
+            if not any(root == place or root.startswith(place + "/") for root in roots) or os.path.ismount(place):
+                continue
+            if self.clock() - self.data.setdefault("mended", {}).get(place, 0) < 600:
+                continue
+            self.data["mended"][place] = self.clock()
+            ok = self.reconnect(address)
+            back = back or ok
+            with self.lock:
+                self.note(("connected the share again: " if ok else "could not connect the share: ") + place)
+                self.save()
+        return back
 
     def add(self, folder, delay=SETTLE, tries=0, why="import"):
         with self.lock:
@@ -88,8 +190,13 @@ class Listener:
         except Exception as err:  # the manager is away; ask again later
             with self.lock:
                 self.note("could not ask the managers: " + str(err)[:120])
+                self.data["managers_away"] = self.data.get("managers_away", 0) + 1
+                away = self.data["managers_away"]
                 self.save()
+            if away >= 3:
+                self.alert("managers", "Sonarr or Radarr has not answered for %d hours\n%s\nImports are not being noticed by the hourly check." % (away, str(err)[:160]))
             return
+        self.data["managers_away"] = 0
         roots = self.roots()
         for kind, remote, at in found:
             folder = local_folder(roots, kind, remote)
@@ -107,6 +214,7 @@ class Listener:
         self.tick = now
         if woke or now - self.caught_up > CATCH_UP:
             self.catch_up()
+            self.care()
         hours = self.settings().get("full_run_hours") or 0
         with self.lock:
             last = self.data.setdefault("full_run", now)   # counted from when the listener first saw the setting
@@ -124,6 +232,15 @@ class Listener:
             self.save()
         began = self.clock()
         outcome, detail = self.run(folder)   # ("done" | "later" | "failed", text)
+        if outcome == "later" and detail == AWAY:
+            if self.mend():
+                outcome, detail = self.run(folder)
+        if outcome == "later" and detail == AWAY:
+            since = self.data.setdefault("away_since", began)
+            if began - since >= 900:
+                self.alert("share", "the media share has been away for %d minutes\nImports are waiting: %s" % ((began - since) // 60, folder))
+        elif outcome != "later":
+            self.data.pop("away_since", None)
         with self.lock:
             self.data.pop("working", None)
             current = self.data["queue"].get(folder)
@@ -139,6 +256,8 @@ class Listener:
                 self.data["handled"][folder] = began
                 self.note(("done" if outcome == "done" else "gave up") + ": " + folder + (" (" + detail + ")" if detail else ""))
             self.save()
+        if outcome != "done" and folder not in self.data["queue"]:
+            self.alert("import " + folder, "could not handle an import\n%s\n%s" % (folder, detail or "no reason given"))
         return folder, outcome
 
     def handler(self, token):
@@ -194,11 +313,31 @@ def token(keys_dir, state):
     return value
 
 
-def run_tag(launcher, settings=lambda: {}):
+def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None):
+    def full():
+        """The regular full run goes on by itself, so imports are still handled while it works."""
+        with (Path(state) / "lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return "done", "skipped: a run was already going"
+        out = (Path(state) / "full-run.json").open("w")
+        job = subprocess.Popen([str(launcher)], stdout=out, stderr=subprocess.PIPE, text=True)
+        def watch():
+            _, errors = job.communicate()
+            out.close()
+            if job.returncode and "Resource temporarily unavailable" not in (errors or ""):
+                lines = (errors or "").strip().splitlines()
+                problem("the regular full run ended with an error\n" + (lines[-1][:200] if lines else "no message"))
+        threading.Thread(target=watch, daemon=True).start()
+        return "done", "started"
+
     def run(folder):
         everything = folder == FULL
+        if everything and state is not None:
+            return full()
         if not everything and not Path(folder).is_dir():
-            return "later", "the folder is not there (is the media share connected?)"
+            return "later", AWAY
         try:
             if not everything and settings().get("tidy"):   # files left behind by the video this import replaced
                 tidied = subprocess.run([str(launcher), "tidy", "--target", folder, "--confirm", "--priority"], capture_output=True, text=True, timeout=3600)
@@ -243,11 +382,14 @@ def status(state):
             "queue": sorted(data.get("queue") or {}), "recent": (data.get("log") or [])[-8:]}
 
 
-def serve(state, roots, launcher, imports, keys_dir, port=PORT, settings=lambda: {}):
+def serve(state, roots, launcher, imports, keys_dir, port=PORT, settings=lambda: {}, notify=lambda text: None, heal=lambda: []):
     state = Path(state)
     with (state / "lock-listen").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)   # one listener only
-        listener = Listener(state, roots, run_tag(launcher, settings), imports, settings=settings)
+        box = []
+        listener = Listener(state, roots, run_tag(launcher, settings, state, lambda text: box[0].alert("full run", text)), imports,
+                            settings=settings, notify=notify, heal=heal)
+        box.append(listener)
         server = http.server.ThreadingHTTPServer(("0.0.0.0", port), listener.handler(token(keys_dir, state)))
         with listener.lock:
             listener.data["port"] = port

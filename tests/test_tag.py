@@ -2,6 +2,7 @@ import io
 import json
 import os
 import time
+import types
 from pathlib import Path
 import subprocess
 import sys
@@ -728,10 +729,15 @@ class Fixture(unittest.TestCase):
         with Picture.open(poster) as now:
             self.assertEqual((now.format,now.size),("JPEG",(50,75)))
         self.assertEqual(len(tag.kept()["sets"]),1)
-        self.assertEqual(self.cli("auto")["auto"],{"tidy":False,"top_up":False,"adopt_markers":False,"full_run_hours":0})
+        off={"quiet":"off","alerts":"off","daily_summary":False}
+        self.assertEqual(self.cli("auto")["auto"],{"tidy":False,"top_up":False,"adopt_markers":False,"full_run_hours":0,**off})
         self.cli("tidy","--auto","on")
         saved=self.cli("auto","--top-up","on","--adopt-markers","on","--full-run-hours","24")["auto"]
-        self.assertEqual(saved,{"tidy":True,"top_up":True,"adopt_markers":True,"full_run_hours":24})
+        self.assertEqual(saved,{"tidy":True,"top_up":True,"adopt_markers":True,"full_run_hours":24,**off})
+        more=self.cli("auto","--quiet","22:00-07:00","--notify","echo","--daily-summary","on")["auto"]
+        self.assertEqual((more["quiet"],more["alerts"],more["daily_summary"]),("22:00-07:00","on",True))
+        self.assertEqual(self.cli("auto","--quiet","off","--notify","off")["auto"]["quiet"],"off")
+        self.assertEqual(self.cli_error("auto","--quiet","25:00-07:00"),2)
         self.cli("configure","--movies",str(self.movies),"--default","audit")
         self.assertEqual(json.loads(tag.CONFIG.read_text())["auto"]["full_run_hours"],24)
 
@@ -798,6 +804,145 @@ class Fixture(unittest.TestCase):
                 tag.main()
             except SystemExit as stop:
                 return stop.code
+
+    def test_quiet_hours_kept_cleanup_and_undo(self):
+        import care
+        at=lambda h,m:time.mktime((2026,12,17,h,m,30,0,0,-1))
+        self.assertIsNone(care.quiet_until("22:00-07:00",at(12,0)))
+        self.assertEqual(care.quiet_until("22:00-07:00",at(23,0)),at(23,0)-30+8*3600)
+        self.assertEqual(care.quiet_until("22:00-07:00",at(6,59)),at(6,59)-30+60)
+        self.assertEqual(care.quiet_until("09:00-17:00",at(16,0)),at(16,0)-30+3600)
+        self.assertIsNone(care.quiet_until("09:00-17:00",at(17,0)))
+        self.assertIsNone(care.quiet_until("nonsense",at(12,0)))
+        self.assertTrue(care.alert(__import__("shlex").quote(sys.executable)+" -c pass","hello"))
+        self.assertFalse(care.alert("/nonexistent/tool","hello"))
+        self.assertIsNone(care.alert(None,"hello"))
+        # kept copies: ages, and clearing the old ones
+        poster=self.title/"poster.jpg"
+        poster.write_bytes(b"x"*10)
+        name=tag.remove(self.roots,["poster"],confirm=True)["kept"]["set"]
+        self.assertEqual(tag.kept()["sets"][0]["days_old"],0)
+        self.assertEqual(tag.kept(older_than=30)["would_delete"],[])
+        old=time.time()-40*86400
+        os.utime(tag.STATE/"kept"/name/"manifest.json",(old,old))
+        self.assertEqual([r["set"] for r in tag.kept(older_than=30)["would_delete"]],[name])
+        self.assertEqual(len(tag.kept()["sets"]),1)
+        self.assertEqual([r["set"] for r in tag.kept(older_than=30,confirm=True)["deleted"]],[name])
+        self.assertEqual(tag.kept()["sets"],[])
+        # undo: what one run made goes to the kept copies
+        made=[self.title/"fanart.jpg",self.season/"Example S01E01-thumb.jpg"]
+        for p in made:
+            p.write_bytes(b"made")
+        video=self.title/"Test (2000).mkv"
+        (tag.STATE/"journal.log").write_text("100\t%s\n5000\t#run fill\t\n5001\t%s\n5002\t%s\n5003\t%s\n5004\t/elsewhere/x.jpg\n"%(self.title/"old.jpg",made[0],made[1],self.video))
+        listed=care.undo(tag,self.roots,[])
+        self.assertEqual([(r["what"],r["files"]) for r in listed["runs"]],[("earlier",1),("fill",4)])
+        run=listed["runs"][1]["run"]
+        look=care.undo(tag,self.roots,[],run)
+        self.assertEqual((look["found"],look["outside_the_saved_folders"],made[0].exists()),(2,2,True))
+        done=care.undo(tag,self.roots,[],run,confirm=True)
+        self.assertEqual((done["removed"],made[0].exists(),made[1].exists(),self.video.exists()),(2,False,False,True))
+        self.assertEqual(tag.kept(restore=done["kept"]["set"])["restored"],2)
+        self.assertEqual(made[0].read_bytes(),b"made")
+        self.assertIn("runs",self.cli("undo"))
+
+    def test_run_saves_as_it_goes_and_estimates(self):
+        roots={"movie":str(self.movies)}
+        key=tag.hashlib.sha256(json.dumps(roots,sort_keys=True).encode()).hexdigest()[:20]
+        seen=[]
+        def work(app,m,mode,source):
+            seen.append((tag.STATE/key/"folders.json").is_file())   # already saved before the first title is worked on
+            return dict(id=m["id"],path=str(self.title),type="movie",issues=[],seasons=0,videos=1,missing=[],created=[],updated=["a.edl"],seconds=0.0)
+        with patch.object(tag,"process",side_effect=work):
+            report=tag.execute(roots,"fill")
+        self.assertEqual((seen,report["summary"]["markers_updated"]),([True],1))
+        file,_=tag.progress_paths()
+        data=json.loads(file.read_text())
+        self.assertEqual(data["rewritten"],1)
+        data.update(stage="markers",episodes={"total":100,"done":20,"began":time.time()-1200})
+        file.write_text(json.dumps(data))
+        import fcntl
+        with (tag.STATE/"lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            shown=tag.progress_report()["episodes"]
+        self.assertEqual((shown["left"],shown["percent"],shown["estimate_minutes"],shown["estimate"]),(80,20.0,80,"about 1 h 20 min"))
+        self.assertNotIn("estimate",tag.progress_report()["episodes"])
+
+    def test_listener_looks_after_itself(self):
+        import listen
+        now=[time.time()]
+        sent,ran,mounted,joined=[],[],{},[]
+        answers={}
+        def run(folder):
+            ran.append(folder)
+            return answers.get(folder,("done",""))
+        command=["cmd"]
+        worker=listen.Listener(tag.STATE,lambda:{"movie":"/Volumes/Share/Movies"},run,lambda since:[],clock=lambda:now[0],
+                               settings=lambda:{"notify":command[0],"daily_summary":False},notify=lambda text:sent.append(text) or True,
+                               heal=lambda:["sonarr"],shares=lambda:dict(mounted),reconnect=lambda address:joined.append(address) or True)
+        mounted["/Volumes/Share"]="smb://nas/Share"
+        connected=[True]
+        watch=patch.object(listen.os.path,"ismount",side_effect=lambda place:connected[0])
+        watch.start()
+        self.addCleanup(watch.stop)
+        worker.step()
+        self.assertEqual(worker.data["shares"],{"/Volumes/Share":"smb://nas/Share"})
+        self.assertTrue(any("updated the webhook in sonarr" in line for line in worker.data["log"]))
+        self.assertEqual(len(sent),1)                       # the one-time test of the alert command
+        self.assertIn("alerts are on",sent[0])
+        now[0]+=3700
+        worker.step()
+        self.assertEqual(len(sent),1)
+        # the share goes away: Tag connects it again and carries on
+        folder="/Volumes/Share/Movies/A (2000)"
+        answers[folder]=("later",listen.AWAY)
+        connected[0]=False
+        worker.add(folder,delay=0)
+        worker.step()
+        self.assertEqual((joined,ran.count(folder)),(["smb://nas/Share"],2))
+        # still away after 15 minutes: one alert, not one per try
+        now[0]+=1000
+        worker.data["queue"][folder]["due"]=0
+        worker.step()
+        now[0]+=400
+        worker.data["queue"][folder]["due"]=0
+        worker.step()
+        self.assertEqual(sum("share has been away" in text for text in sent),1)
+        # an import that fails for good is reported
+        answers[folder]=("failed","broken file")
+        worker.data["queue"][folder]["due"]=0
+        worker.step()
+        self.assertTrue(any("could not handle an import" in text and "broken file" in text for text in sent))
+        # the regular run does not hold up the listener
+        launcher=self.root/"fake-run"
+        launcher.write_text("#!/bin/sh\nsleep 3\necho '{}'\n")
+        launcher.chmod(0o755)
+        began=time.time()
+        self.assertEqual(listen.run_tag(launcher,state=tag.STATE)(listen.FULL),("done","started"))
+        self.assertLess(time.time()-began,2)
+        import fcntl
+        with (tag.STATE/"lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            self.assertEqual(listen.run_tag(launcher,state=tag.STATE)(listen.FULL)[1],"skipped: a run was already going")
+        # the webhook is corrected only where it is Tag's own
+        import care
+        calls=[]
+        fake=types.SimpleNamespace(managers=lambda:{"sonarr":("http://127.0.0.1:9","k")},
+            manager_get=lambda name,path:[{"id":2,"fields":[{"name":"url","value":"http://10.9.9.9:8793/tag/SECRET"}]},
+                                          {"id":3,"fields":[{"name":"url","value":"http://other/hook"}]}])
+        class Answer:
+            def __enter__(self): return self
+            def __exit__(self,*a): return False
+            def read(self): return b"{}"
+        def opened(request,timeout=0):
+            calls.append((request.get_method(),request.full_url,json.loads(request.data)))
+            return Answer()
+        with patch.object(care.urllib.request,"urlopen",side_effect=opened):
+            self.assertEqual(care.heal(fake,"SECRET",8793),["sonarr"])
+            self.assertEqual((calls[0][0],calls[0][1],calls[0][2]["fields"][0]["value"]),("PUT","http://127.0.0.1:9/api/v3/notification/2?forceSave=true","http://127.0.0.1:8793/tag/SECRET"))
+            fake.manager_get=lambda name,path:[{"id":2,"fields":[{"name":"url","value":"http://127.0.0.1:8793/tag/SECRET"}]}]
+            self.assertEqual(care.heal(fake,"SECRET",8793),[])
+        self.assertEqual(len(calls),1)
 
     def test_audit_remembers_checked_files(self):
         Image.new("RGB",(40,60)).save(self.title/"poster.jpg")

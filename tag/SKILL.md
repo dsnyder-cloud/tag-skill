@@ -81,6 +81,25 @@ Setting it up, only when the person asks for it:
 - `./run news --days N` (default 7) is "what's new": what arrived, what Tag made, removed or tidied, and what the listener is doing.
 - `./run request` is the only action that changes anything in Sonarr or Radarr. `--find "name" --type movie|show` only looks up and lists matches with their numbers. `--tmdb N` (movie) or `--tvdb N` (show) without `--confirm` shows what would be added, where and with which quality profile (`--profile` picks another); with `--search` it is a search for what is missing of a title already there. Add `--confirm` only after the person has seen exactly that and said yes, once per title. Never add or search on your own initiative, and never as a guess between several matches.
 
+## Showing progress
+
+`./run progress` answers at once, during a run too. When the person asks how it is going, show it rather than recite it: if you can draw a visual in the conversation, draw a progress bar for the titles in the current stage, a second bar for `episodes` (those that need markers: done, left, the `estimate` and `finish_about`), the stage, what it is on now, files made and marker files brought up to date (`rewritten`), a `paused` note during quiet hours, and what the listener is doing (`priority`, its queue, its last lines). If you cannot draw, use a text bar such as `[#########.......] 58%`. Then one or two plain sentences. The estimate counts working time only and appears once a few episodes are done.
+
+Tag saves what it has read and checked about once a minute during a run, so a stopped run resumes cheaply.
+
+## Looking after itself
+
+More `./run auto` switches, all off until the person asks:
+- `--quiet 22:00-07:00` (or `off`): during these hours a full run pauses before each season's marker work; details, artwork and imports carry on. Progress shows `paused`.
+- `--notify 'command'` (or `off`): the listener runs this command, with the message as its last argument (first line is the subject), when an import fails for good, the media share has been away 15 minutes, Sonarr or Radarr have not answered for three hourly checks, or the regular full run ends with an error. The same problem is reported at most every six hours. A one-time test message is sent when the command is first set. Ask the person what they use to be told things; never invent a command.
+- `--daily-summary on`: one message a day (after 08:00) with imports handled and problems.
+
+Without any setting the listener also, every hour: points Tag's own webhook in Sonarr and Radarr at this computer's current address if it changed (the only connection it touches is the one ending in Tag's secret), remembers which network share holds the library, and connects that share again when it has gone missing (macOS, with the sign-in the system has saved). The regular full run goes on by itself, so imports are handled while it works; it is skipped when a run is already going.
+
+`./run kept` shows each set's age and size and the total; `--older-than DAYS` lists the old sets and with `--confirm` deletes them, only when the person asks.
+
+`./run undo` lists the runs that made files (recorded from the first run after this was added); `--run NAME` lists that run's files and with `--confirm`, after the person's yes, copies them to the kept copies and removes them. Videos are never touched. Say that a later run makes the files again unless that kind is turned off or the match is corrected first.
+
 ## Imports during a full run
 
 The listener handles an import straight away even while a full run is going: it runs `complete --target <title> --priority`, which works beside the full run on that one title (one priority run at a time). `./run progress` shows it under `priority`. `--priority` goes only with fill, complete, markers or tidy and a `--target`; with no full run going it behaves like an ordinary run. A run for one title never re-reads the other titles' folders.

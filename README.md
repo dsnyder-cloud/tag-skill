@@ -110,6 +110,13 @@ Terminal to paste its location):
   Tag's kept copies first.
 - "What copies has tag kept?" Everything Tag removes is copied first, so "put them back" works
   until you tell it to delete the copies.
+- "How's it going?" during a run: how far along, how many episodes are left and about when it
+  will finish.
+- "Don't do marker work between 6 pm and midnight." Quiet hours; imports are still handled.
+- "Tell me when something goes wrong." Tag runs a command of yours (an email script, a
+  notifier) when an import fails or the share or Sonarr/Radarr stay away. Optional daily summary.
+- "Undo what tag did this morning." Files a run made are moved to the kept copies.
+- "Clear kept copies older than 30 days."
 - "Tidy up my library." When a video is replaced by a better copy, its old details, picture
   and markers are left behind under the old name. Tag lists them, and after your yes moves
   the details and picture to the new video and deletes what belongs to nothing.
@@ -152,6 +159,9 @@ the assistant "run tag by itself once a day". It then does a full run every 24 h
 as one for each import: the second look for artwork that wasn't available yet, and for folders
 you copied in by hand. "Also top up details in existing files" adds ratings, cast and trailers
 that appear later. Both are off until you ask.
+
+The listener also looks after itself: if this computer's address changes it corrects its own
+webhook in Sonarr and Radarr, and on a Mac it reconnects the media share when that drops.
 
 An import is handled right away even when a full run is in progress: Tag does the new title
 beside the full run, which carries on.

@@ -1,6 +1,6 @@
 ---
 name: tag
-description: Run Dave's standalone Tag media library skill for movie and TV metadata, artwork, clear logos and intro or credit markers. Use for /tag (audit, fill, complete, markers, logos, enrich, thumbs, kinds, remove, managers, upcoming, downloads, health, tidy, library, news, request, match, replace, kept, auto, setup, progress, stop, settings, doctor) and explicit Tag media library requests. Excludes Git tags and editing or deploying the Synology Tag application.
+description: Run Dave's standalone Tag media library skill for movie and TV metadata, artwork, clear logos and intro or credit markers. Use for /tag (audit, fill, complete, markers, logos, enrich, thumbs, kinds, remove, managers, upcoming, downloads, health, tidy, library, news, request, match, replace, kept, undo, auto, setup, progress, stop, settings, doctor) and explicit Tag media library requests. Excludes Git tags and editing or deploying the Synology Tag application.
 ---
 
 This is a discovery stub. The installation lives on the external drive and is shared with Codex; nothing is copied here.
@@ -17,6 +17,8 @@ This is a discovery stub. The installation lives on the external drive and is sh
    - /tag downloads, or "what's downloading", "what came in", "did anything fail": launcher downloads --days N; answer from its lists. Reading only.
    - /tag health (read-only check), /tag tidy (left-behind files: list, then --confirm after Dave's yes), /tag library --about … (library questions), /tag news (what's new), /tag request (look up; add or search only with --confirm after Dave's yes). See "Housekeeping and questions".
    - /tag auto (regular full run, top-up of existing NFOs, adopting the Tag app's markers, auto tidy), /tag match (right title for a folder), /tag replace (one kind for one title, optional --source picture), /tag kept (copies of removed files). See "Running by itself, and fixing things by hand". Dave's auto: full run every 24 h, top-up on, adopt markers on, tidy off.
+   - Progress ("how's it going?"): run the launcher's progress and SHOW it with the visualize widget (mcp__visualize__show_widget after its read_me): bars for titles and for episodes needing markers, the estimate, what it is on, files made / markers updated, the listener's state. See "Showing progress". Dave asked for this 2026-12-17.
+   - /tag undo, /tag kept --older-than, /tag auto --quiet / --notify / --daily-summary: see "Looking after itself". Dave's alerts go through tools/notify/notify_dave.py (email); quiet hours and the daily summary are off.
    - /tag managers: Sonarr/Radarr connection (read-only) and the listener's state. The listener runs on this Mac as the launchd agent cloud.tag-skill.listener (listener-mac.sh); see "Sonarr, Radarr and the listener".
    - /tag kinds ("don't fill banners from now on"): launcher kinds --off <kind> / --on <kind>; plain kinds shows the choices. See "Choosing what Tag fills".
    - /tag remove ("remove all banners"): launcher remove --kind <kind>, list first, then --confirm only after Dave says yes to the counts. See "Removing a kind of file" in the shared SKILL.md.

@@ -20,6 +20,7 @@ from xml.etree import ElementTree as ET
 
 from PIL import Image
 import engine as e
+import care
 import listen
 import more
 import visual
@@ -670,6 +671,8 @@ def process(app,m,mode,source):
                 for n,group in seasons.items():
                     group=[v for v in group if v not in odd]
                     due={v:need for v in group if (need:=app.intro_work(v,now))}
+                    if due:
+                        getattr(app,"before_season",lambda:None)()   # quiet hours wait here
                     if due and attempt(lambda:app.intro_season(show,n,group,due,now)) is False:
                         row["issues"].append("Detection provider requested a pause")
                         break
@@ -677,8 +680,10 @@ def process(app,m,mode,source):
                         d=app.intro_get(v) or {}
                         row["detection"].append({"video":v.name,"intro":d.get("source"),
                             "credits":(d.get("credits") or {}).get("source")})
+                    getattr(app,"season_done",lambda count:None)(len(due))
                 row["issues"].extend(app.visual_errors)
     row["created"]=[]
+    row["updated"]=[]
     row["missing"]=[]
     # A sidecar that already passed keeps its result until its size or timestamp changes.
     # Reading every picture again over a network share made each audit as slow as the first.
@@ -711,6 +716,8 @@ def process(app,m,mode,source):
                     checked[str(p)]=version
                 if not before[p]:
                     row["created"].append(name)
+                elif before[p]!=version and name.endswith(".edl"):
+                    row["updated"].append(name)
             except Exception as exc:
                 row["issues"].append(f"{name}: {exc}")
     row["seconds"]=round(time.monotonic()-began,2)
@@ -727,6 +734,7 @@ class Progress:
         self.data={"action":mode,"roots":roots,"target":target,"pid":os.getpid(),"started":time.time(),"stage":"reading folders",
                    "done":0,"total":None,"unchanged":0,"created":0,"issues":0,"current":None,"recent":[]}
         self.last=0
+        self.header=False
         self.file,self.log=progress_paths(kind)
         self.log.write_text("")
         self.write(force=True)
@@ -750,6 +758,7 @@ class Progress:
         d["done"]+=1
         d["unchanged"]+=bool(row.get("unchanged"))
         d["issues"]+=len(row["issues"])
+        d["rewritten"]=d.get("rewritten",0)+len(row.get("updated") or ())   # marker files that existed and were brought up to date
         if row["created"]:
             d["created"]+=len(row["created"])
             lines=[str(Path(row["path"])/name) for name in row["created"]]
@@ -757,7 +766,10 @@ class Progress:
             try:
                 with self.log.open("a") as log:
                     log.write("".join(line+"\n" for line in lines))
-                with (STATE/"journal.log").open("a") as journal:  # everything Tag ever made, for the news action
+                with (STATE/"journal.log").open("a") as journal:  # everything Tag ever made, for news and undo
+                    if not self.header:
+                        journal.write("%d\t#run %s\t%s\n"%(d["started"],d["action"],d["target"] or ""))
+                        self.header=True
                     journal.write("".join("%d\t%s\n"%(time.time(),line) for line in lines))
             except OSError:
                 pass
@@ -785,6 +797,21 @@ def progress_report(kind=""):
     d["updated"]=time.strftime("%Y-%m-%d %H:%M:%S",time.localtime(d.get("updated",end)))
     if d.get("total"):
         d["percent"]=round(100*d["done"]/d["total"],1)
+    work=d.pop("episodes",None)
+    if work and work.get("total"):
+        left=max(0,work["total"]-work["done"])
+        d["episodes"]={"need_markers":work["total"],"done":work["done"],"left":left,"percent":round(100*work["done"]/work["total"],1)}
+        spent=(end-work["began"])-work.get("paused",0)
+        if running and left and work["done"]>=5 and spent>0:
+            minutes=spent/work["done"]*left/60
+            d["episodes"]["estimate_minutes"]=round(minutes)
+            d["episodes"]["estimate"]="about "+("%d h %02d min"%divmod(round(minutes),60) if minutes>=60 else "%d min"%max(1,round(minutes)))
+            d["episodes"]["finish_about"]=time.strftime("%a %H:%M",time.localtime(end+minutes*60))
+            d["episodes"]["note"]="Working time only; quiet hours are not counted"
+        elif running and left:
+            d["episodes"]["estimate"]="not enough done yet to estimate"
+    if not running:
+        d.pop("paused",None)
     d["created_list"]=str(log)
     d.pop("pid",None)
     return d
@@ -1010,7 +1037,7 @@ def keep_copy(stamp,manifest,path):
     (copy.parent/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False))
 
 
-def kept(restore=None,delete=None,confirm=False):
+def kept(restore=None,delete=None,confirm=False,older_than=None):
     """The copies Tag kept of files it removed: list them, put a set back, or delete a set for good."""
     base=STATE/"kept"
     sets={}
@@ -1020,6 +1047,16 @@ def kept(restore=None,delete=None,confirm=False):
         except (OSError,ValueError):
             continue
         sets[folder.name]=(folder,manifest)
+    age=lambda folder:int((time.time()-(folder/"manifest.json").stat().st_mtime)//86400)
+    size=lambda folder,manifest:round(sum((folder/row["copy"]).stat().st_size for row in manifest if (folder/row["copy"]).exists())/1048576,1)
+    if older_than is not None:
+        old=[(name,folder,manifest) for name,(folder,manifest) in sets.items() if age(folder)>=older_than]
+        rows=[{"set":name,"files":len(manifest),"megabytes":size(folder,manifest),"days_old":age(folder)} for name,folder,manifest in old]
+        if not confirm:
+            return {"action":"kept","would_delete":rows,"note":"Nothing was deleted. Add --confirm to delete these copies for good."}
+        for name,folder,manifest in old:
+            shutil.rmtree(folder)
+        return {"action":"kept","deleted":rows}
     chosen=restore or delete
     if chosen:
         if chosen not in sets:
@@ -1052,9 +1089,10 @@ def kept(restore=None,delete=None,confirm=False):
             return {"action":"kept","would_delete":{"set":chosen,"files":len(manifest)},"note":"Nothing was deleted. Add --confirm to delete these copies for good."}
         shutil.rmtree(folder)
         return {"action":"kept","deleted":{"set":chosen,"files":len(manifest)}}
-    return {"action":"kept","sets":[{"set":name,"files":len(manifest),"megabytes":round(sum((folder/row["copy"]).stat().st_size for row in manifest if (folder/row["copy"]).exists())/1048576,1),
-                                     "example":manifest[0]["from"] if manifest else None} for name,(folder,manifest) in sets.items()],
-            "folder":str(base)}
+    rows=[{"set":name,"files":len(manifest),"megabytes":size(folder,manifest),"days_old":age(folder),
+           "example":manifest[0]["from"] if manifest else None} for name,(folder,manifest) in sets.items()]
+    return {"action":"kept","sets":rows,"total_megabytes":round(sum(r["megabytes"] for r in rows),1),"folder":str(base),
+            "note":"Copies stay until the person asks to delete them: --forget NAME, or --older-than DAYS, each with --confirm."}
 
 
 def remove(roots,kinds,folders=(),target=None,confirm=False,keep=True):
@@ -1151,6 +1189,7 @@ def merge_rows(first,second):
     """One row for a title handled in two passes (details and artwork, then markers)."""
     row={**first,**second}
     row["created"]=first["created"]+second["created"]
+    row["updated"]=(first.get("updated") or [])+(second.get("updated") or [])
     row["issues"]=first["issues"]+[x for x in second["issues"] if x not in first["issues"]]
     row["seconds"]=round(first.get("seconds",0)+second.get("seconds",0),2)
     if not (first.get("unchanged") and second.get("unchanged")):
@@ -1247,6 +1286,43 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
         app.scan()
         if app.scan_error:
             report["issues"].append(app.scan_error)
+        saved_at=[time.time()]
+        def save_memory():
+            # What Tag has read and checked, saved as it goes so a stopped run costs nothing to resume.
+            # A priority run beside a full run does not save: the full run holds its own copy.
+            saved_at[0]=time.time()
+            for path,data in () if SIDE else ((checked_path,app.checked),(folders,app.folder_cache["new"])):
+                temporary=path.with_name(path.name+".tmp")
+                temporary.write_text(json.dumps(data))
+                os.replace(temporary,path)
+        if not app.scan_error:
+            save_memory()
+        whole=target is None and not SIDE
+        counts={"finished":0,"title":0,"due":{},"paused":0.0}
+        def season_done(count):
+            counts["title"]+=count
+            work=progress.data.get("episodes")
+            if work:
+                work["done"]=min(work["total"],counts["finished"]+counts["title"])
+                progress.write()
+        def wait_quiet():
+            began=None
+            while not stop_requested():
+                until=care.quiet_until((saved().get("auto") or {}).get("quiet"))
+                if not until:
+                    break
+                began=began or time.time()
+                progress.write(force=True,paused="quiet hours until "+time.strftime("%H:%M",time.localtime(until)))
+                time.sleep(20)
+            if began:
+                counts["paused"]+=time.time()-began
+                if progress.data.get("episodes"):
+                    progress.data["episodes"]["paused"]=counts["paused"]
+                progress.data.pop("paused",None)
+                progress.write(force=True)
+        app.season_done=season_done
+        if whole:
+            app.before_season=wait_quiet
         items=[m for m in app._all() if m.get("active") and (target is None or target == str(app.item_root(m)/m["folder"]))
                and not (app.library_errors.get(str(app.item_root(m))) and mode!="audit")]
         # complete runs in two passes: details and artwork for every title first, markers (the slow part) last.
@@ -1262,6 +1338,13 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
             label={"fill":"details and artwork","markers":"markers"}.get(step,"working") if len(passes)>1 else "working"
             progress.data["done"]=progress.data["unchanged"]=0  # both count titles within the current pass
             progress.write(force=True,stage=label,total=len(items))
+            if step=="markers" and whole and "markers" not in app.skip and getattr(app,"intros_on",True):
+                # Count the episodes that need marker work, so progress can say how many are left and about how long.
+                progress.write(force=True,current="counting the episodes that need markers")
+                with contextlib.suppress(Exception):
+                    for show,season,videos,due in app.intro_seasons(time.time()):
+                        counts["due"][show["id"]]=counts["due"].get(show["id"],0)+len(due)
+                    progress.write(force=True,episodes={"total":sum(counts["due"].values()),"done":0,"began":time.time()})
             for m in items:
                 if stop_requested():
                     report["stopped"]="Stopped on request before "+m["folder"]
@@ -1292,7 +1375,13 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
                         elif record:
                             record.pop("row",None)
                     rows[place]=merge_rows(rows[place],row) if place in rows else row
+                    if step=="markers" and progress.data.get("episodes"):
+                        counts["finished"]+=counts["due"].get(m["id"],0)
+                        counts["title"]=0
+                        progress.data["episodes"]["done"]=min(progress.data["episodes"]["total"],counts["finished"])
                     progress.title(row)
+                    if time.time()-saved_at[0]>60:
+                        save_memory()
                 except Exception as err:
                     progress.data["done"]+=1
                     progress.data["issues"]+=1
@@ -1308,11 +1397,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
         if target is None and "stopped" not in report:  # entries for sidecars that are gone leave with a full run
             seen={str(p) for p in app.seen_files}
             app.checked={k:v for k,v in app.checked.items() if k in seen}
-        # A priority run beside a full run does not save these: the full run holds its own copy and saves it at its end.
-        for path,data in () if SIDE else ((checked_path,app.checked),(folders,app.folder_cache["new"])):
-            temporary=path.with_name(path.name+".tmp")
-            temporary.write_text(json.dumps(data))
-            os.replace(temporary,path)
+        save_memory()
     progress.write(force=True,stage="finished",current=None)
     if target and not report["titles"]:
         report["issues"].append("Target not found or skipped")
@@ -1320,13 +1405,14 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
     report["summary"]={k:sum(r["type"]==k for r in rows) for k in ("movie","tv")}
     report["summary"].update(episodes=sum(r["videos"] for r in rows if r["type"]=="tv"),
         seasons=sum(r["seasons"] for r in rows),created=sum(len(r["created"]) for r in rows),
+        markers_updated=sum(len(r.get("updated") or ()) for r in rows),
         issues=len(report["issues"])+sum(len(r["issues"]) for r in rows))
     return report
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request","match","replace","kept","auto"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request","match","replace","kept","auto","undo"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
@@ -1356,6 +1442,11 @@ def main():
     parser.add_argument("--tidy",choices=("on","off"),help="With auto: the listener tidies a title before filling it")
     parser.add_argument("--top-up",choices=("on","off"),help="With auto: ordinary runs also add missing details to NFOs that already exist")
     parser.add_argument("--adopt-markers",choices=("on","off"),help="With auto: treat .edl files in Tag's own form as Tag's, so they can be updated")
+    parser.add_argument("--quiet",help='With auto: hours when a full run pauses its marker work, as "22:00-07:00", or "off"')
+    parser.add_argument("--notify",help='With auto: a command that delivers an alert (the text is added as its last argument), or "off"')
+    parser.add_argument("--daily-summary",choices=("on","off"),help="With auto: one alert a day saying what Tag did")
+    parser.add_argument("--older-than",type=int,help="With kept: the sets at least this many days old (delete them with --confirm)")
+    parser.add_argument("--run",help="With undo: the run whose files to list or remove")
     parser.add_argument("--details-done",action="store_true",help="With auto: count every title's existing NFOs as topped up now")
     parser.add_argument("--full-run-hours",type=int,help="With auto: the listener starts a full run this often; 0 for never")
     parser.add_argument("--done",action="store_true",help="With setup: the first-run questions have all been asked")
@@ -1377,7 +1468,13 @@ def main():
     this=sys.modules[__name__]
     auto=dict(config.get("auto") or {})
     if args.mode=="auto" or (args.mode=="tidy" and args.auto):
-        for key,value in (("tidy",args.tidy or args.auto),("top_up",args.top_up),("adopt_markers",args.adopt_markers)):
+        if args.quiet:
+            if args.quiet!="off" and not care.quiet_spec(args.quiet):
+                parser.error('--quiet is like "22:00-07:00", or "off"')
+            auto["quiet"]=None if args.quiet=="off" else args.quiet
+        if args.notify:
+            auto["notify"]=None if args.notify=="off" else args.notify
+        for key,value in (("tidy",args.tidy or args.auto),("top_up",args.top_up),("adopt_markers",args.adopt_markers),("daily_summary",args.daily_summary)):
             if value:
                 auto[key]=value=="on"
         if args.full_run_hours is not None:
@@ -1388,17 +1485,25 @@ def main():
             save_config({**config,"auto":auto})
         marked=details_done(config["roots"]) if args.details_done and config.get("roots") else None
         return {**({"details_counted_as_done":marked} if marked is not None else {}),"auto":{"tidy":bool(auto.get("tidy")),"top_up":bool(auto.get("top_up")),"adopt_markers":bool(auto.get("adopt_markers")),
-                        "full_run_hours":auto.get("full_run_hours") or 0},
+                        "full_run_hours":auto.get("full_run_hours") or 0,"quiet":auto.get("quiet") or "off",
+                        "alerts":"on" if auto.get("notify") else "off","daily_summary":bool(auto.get("daily_summary"))},
                 "meaning":{"tidy":"the listener tidies a title's left-behind files before filling it after an import",
                            "top_up":"ordinary runs also add missing details (ratings, cast, trailers) to NFOs that already exist, about weekly per title",
                            "adopt_markers":".edl files in Tag's own form that this copy did not write (the Tag app's) are treated as Tag's and updated",
-                           "full_run_hours":"the listener starts a full run of the saved default action this often (0 = never)"}}
-    if args.tidy or args.top_up or args.adopt_markers or args.details_done or args.full_run_hours is not None:
+                           "full_run_hours":"the listener starts a full run of the saved default action this often (0 = never)",
+                           "quiet":"hours when a full run pauses its marker work; imports are still handled",
+                           "alerts":"the listener runs the person's alert command when something goes wrong (an import fails, the share or the managers stay away)",
+                           "daily_summary":"one alert a day saying what Tag did"}}
+    if args.tidy or args.top_up or args.adopt_markers or args.details_done or args.quiet or args.notify or args.daily_summary or args.full_run_hours is not None:
         parser.error("Those options belong to auto")
     if args.mode=="kept":
-        if args.restore and args.forget:
-            parser.error("One of --restore or --forget")
-        return kept(args.restore,args.forget,args.confirm)
+        if sum(x is not None for x in (args.restore,args.forget,args.older_than))>1:
+            parser.error("One of --restore, --forget or --older-than")
+        return kept(args.restore,args.forget,args.confirm,args.older_than)
+    if args.mode=="undo":
+        return care.undo(this,config.get("roots"),config.get("thumb_folders"),args.run,args.confirm)
+    if args.run or args.older_than is not None:
+        parser.error("--run belongs to undo and --older-than to kept")
     if args.restore or args.forget:
         parser.error("--restore and --forget belong to kept")
     if args.mode=="match":
@@ -1479,8 +1584,11 @@ def main():
                     "note":"Tag only reads from Sonarr, Radarr and SABnzbd. Each key goes in its key_file, one line, never in chat."}
         if not config.get("roots"):
             return {"setup_required":True,"paths":"Movie and/or TV parent folders"}
+        secret=listen.token(os.environ.get("TAG_KEYS_DIR"),STATE)
         listen.serve(STATE,lambda:saved().get("roots") or {},BASE/"run",manager_imports,os.environ.get("TAG_KEYS_DIR"),args.port,
-                     settings=lambda:saved().get("auto") or {})
+                     settings=lambda:saved().get("auto") or {},
+                     notify=lambda text:care.alert((saved().get("auto") or {}).get("notify"),text),
+                     heal=lambda:care.heal(this,secret,args.port))
         return {"listener":"stopped"}
     if args.sonarr or args.radarr or args.sabnzbd or args.done:
         parser.error("--sonarr, --radarr and --sabnzbd belong to managers, --done to setup")
@@ -1594,7 +1702,7 @@ if __name__=="__main__":
         (STATE/"stop-request").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
         print(json.dumps({"stop":"requested","note":"The run ends after the title it is working on"},indent=2))
         sys.exit(0)
-    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"],["health"],["library"],["news"],["request"]) or (sys.argv[1:2]==["auto"] and "--details-done" not in sys.argv) or sys.argv[1:] in (["settings"],["doctor"],["kept"]):  # they need no library lock, so they answer during a run too
+    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"],["health"],["library"],["news"],["request"],["undo"]) or (sys.argv[1:2]==["auto"] and "--details-done" not in sys.argv) or sys.argv[1:] in (["settings"],["doctor"],["kept"]):  # they need no library lock, so they answer during a run too
         try:
             print(json.dumps(main(),ensure_ascii=False,indent=2))
         except (ValueError,OSError,e.TagError) as err:

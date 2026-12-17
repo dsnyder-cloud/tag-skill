@@ -361,7 +361,7 @@ def news(t, days=7):
     try:
         for line in (t.STATE / "journal.log").read_text().splitlines():
             at, _, path = line.partition("\t")
-            if path and float(at) >= since:
+            if path and not path.startswith("#") and float(at) >= since:
                 name = Path(path).name.casefold()
                 kind = ("markers" if name.endswith(".edl") else "details" if name.endswith(".nfo") else "episode pictures" if name.endswith("-thumb.jpg")
                         else "clear logos" if name == "clearlogo.png" else "video thumbnails" if name.startswith(".") else "artwork")
