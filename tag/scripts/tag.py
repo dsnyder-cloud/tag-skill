@@ -93,6 +93,85 @@ def manager_imports(since):
     return out
 
 
+def sabnzbd():
+    """(address, key) for SABnzbd when the person connected it, else None. Tag only reads from it."""
+    keys = os.environ.get("TAG_KEYS_DIR")
+    url = str((saved().get("managers") or {}).get("sabnzbd") or "").rstrip("/")
+    key = e.read_secret(str(Path(keys) / "sabnzbd_api_key")) if keys and url else ""
+    return (url, key) if url and key else None
+
+
+def sabnzbd_get(mode, **query):
+    if mode not in ("queue", "history", "version"):  # reading only
+        raise ValueError("Tag only reads from SABnzbd")
+    url, key = sabnzbd()
+    query = urllib.parse.urlencode({"mode": mode, "output": "json", "apikey": key, **query})
+    with urllib.request.urlopen(urllib.request.Request(url + "/api?" + query, method="GET"), timeout=30) as answer:
+        return json.loads(answer.read(64 * 1024 * 1024))
+
+
+def downloads(days=2, now=None):
+    """What is downloading now and what finished or failed in the last days. Read-only."""
+    now = now or time.time()
+    days = max(1, min(int(days), 90))
+    since = now - days * 86400
+    stamp = datetime.datetime.fromtimestamp(since, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    local = lambda at: time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+    def epoch(text):
+        try:
+            return datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return now
+    connected = managers()
+    report = {"action": "downloads", "days": days, "now": [], "imported": [], "failed": []}
+    for name in connected:
+        kind, field, include = MANAGERS[name]
+        def what(row):
+            title = (row.get(field) or {}).get("title")
+            episode = row.get("episode") or {}
+            if episode.get("seasonNumber") is not None:
+                title = "%s S%02dE%02d" % (title, episode["seasonNumber"], episode.get("episodeNumber") or 0)
+            return title or row.get("sourceTitle") or row.get("title")
+        extra = "&includeEpisode=true" if name == "sonarr" else ""
+        queue = manager_get(name, "/api/v3/queue?pageSize=200&" + include + "=true" + extra)
+        for row in queue.get("records") or []:
+            size, left = row.get("size") or 0, row.get("sizeleft") or 0
+            report["now"].append({"what": what(row), "from": name, "status": row.get("trackedDownloadState") or row.get("status"),
+                                  "percent": round(100 * (size - left) / size) if size else None, "time_left": row.get("timeleft"),
+                                  "client": row.get("downloadClient"), "problem": row.get("errorMessage") or None})
+        for row in manager_get(name, "/api/v3/history/since?" + urllib.parse.urlencode({"date": stamp, include: "true"}) + extra):
+            event = row.get("eventType")
+            if event in ("downloadFolderImported", "downloadFailed"):
+                data = row.get("data") or {}
+                entry = {"when": local(epoch(row.get("date"))), "what": what(row), "from": name, "client": data.get("downloadClientName") or data.get("downloadClient")}
+                if event == "downloadFailed":
+                    entry["reason"] = data.get("message")
+                    entry["release"] = row.get("sourceTitle")
+                report["imported" if event == "downloadFolderImported" else "failed"].append(entry)
+    if sabnzbd():
+        queue = sabnzbd_get("queue", limit=200).get("queue") or {}
+        report["sabnzbd"] = {"status": queue.get("status"), "paused": bool(queue.get("paused")), "speed_mb_per_second": round(float(queue.get("kbpersec") or 0) / 1024, 1),
+                             "left": queue.get("sizeleft"), "time_left": queue.get("timeleft"), "in_queue": queue.get("noofslots"),
+                             "free_gb": round(float(queue.get("diskspace1") or 0), 1),
+                             "queue": [{"name": x.get("filename"), "status": x.get("status"), "percent": x.get("percentage"), "time_left": x.get("timeleft"),
+                                        "category": x.get("cat")} for x in queue.get("slots") or []]}
+        history = sabnzbd_get("history", limit=500).get("history") or {}
+        report["sabnzbd"]["downloaded"] = {"today": history.get("day_size"), "this_week": history.get("week_size"),
+                                           "this_month": history.get("month_size"), "all_time": history.get("total_size")}
+        recent = [x for x in history.get("slots") or [] if (x.get("completed") or 0) >= since]
+        report["sabnzbd"]["finished"] = sum(1 for x in recent if x.get("status") == "Completed")
+        report["sabnzbd"]["failed"] = [{"when": local(x.get("completed") or now), "name": x.get("name"), "reason": x.get("fail_message"),
+                                        "category": x.get("category")} for x in recent if x.get("status") == "Failed"]
+    for key in ("imported", "failed"):
+        report[key].sort(key=lambda row: row["when"], reverse=True)
+        report[key + "_count"] = len(report[key])
+        report[key] = report[key][:60]   # the newest; the count says how many there were
+    if not connected and not sabnzbd():
+        report["setup_required"] = "Connect Sonarr, Radarr or SABnzbd first: ./run managers"
+    report["note"] = "now, imported and failed come from Sonarr and Radarr (every download client they use); the sabnzbd part is SABnzbd itself."
+    return report
+
+
 def upcoming(days=7, now=None):
     """What Sonarr and Radarr expect from today (local time) for the given number of days. Read-only."""
     now = now or datetime.datetime.now().astimezone()
@@ -157,6 +236,14 @@ def managers_report():
                 row["problem"] = str(err)[:160]
         else:
             row["connected"] = False
+    row = out["sabnzbd"] = {"address": config.get("sabnzbd") or None, "key_file": str(Path(keys) / "sabnzbd_api_key") if keys else None,
+                            "key_found": bool(keys and e.read_secret(str(Path(keys) / "sabnzbd_api_key"))), "connected": False}
+    if sabnzbd():
+        try:
+            row["version"] = sabnzbd_get("queue", limit=1)["queue"]["version"]
+            row["connected"] = True
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            row["problem"] = str(err)[:160].replace(sabnzbd()[1], "<key>")
     return out
 
 
@@ -175,7 +262,7 @@ def setup_report():
                       "kinds_off": config.get("skip") or [], "thumbnail_folders": config.get("thumb_folders") or [],
                       "sonarr_radarr": config.get("managers") or {}},
             "keys_folder": keys, "keys_found": {**{k: bool(s.key(k)) for k in e.KEY_NAMES},
-                                                **{name: bool(keys and e.read_secret(str(Path(keys) / (name + "_api_key")))) for name in MANAGERS}},
+                                                **{name: bool(keys and e.read_secret(str(Path(keys) / (name + "_api_key")))) for name in (*MANAGERS, "sabnzbd")}},
             "tools": {t: bool(shutil.which(t)) for t in TOOLS}, "listener": listen.status(STATE)}
 
 
@@ -1052,7 +1139,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
@@ -1064,8 +1151,9 @@ def main():
     parser.add_argument("--on",action="append",choices=tuple(FILL_KINDS),help="With kinds: make this kind again. Repeat for more")
     parser.add_argument("--sonarr",help="With managers: Sonarr's address, such as http://192.168.1.10:8989, or off")
     parser.add_argument("--radarr",help="With managers: Radarr's address, or off")
+    parser.add_argument("--sabnzbd",help="With managers: SABnzbd's address, or off")
     parser.add_argument("--port",type=int,default=listen.PORT,help="With listen: the port to listen on")
-    parser.add_argument("--days",type=int,help="With upcoming: how many days from today, 1 for today only. Default 7")
+    parser.add_argument("--days",type=int,help="With upcoming: days from today, 1 for today only (default 7). With downloads: days back (default 2)")
     parser.add_argument("--done",action="store_true",help="With setup: the first-run questions have all been asked")
     parser.add_argument("--kind",action="append",choices=tuple(REMOVE_KINDS),help="With remove: what to remove. Repeat for more")
     parser.add_argument("--confirm",action="store_true",help="With remove: really delete. Without it the files are only listed")
@@ -1081,8 +1169,10 @@ def main():
         parser.error(args.mode+" takes no options")
     if args.mode=="upcoming":
         return upcoming(args.days or 7)
+    if args.mode=="downloads":
+        return downloads(args.days or 2)
     if args.days is not None:
-        parser.error("--days belongs to upcoming")
+        parser.error("--days belongs to upcoming and downloads")
     if args.mode in ("managers","listen","setup"):
         if roots or args.target or args.source or args.default or args.fast or args.folder or args.save or args.kind or args.confirm or args.off or args.on:
             parser.error(args.mode+" does not take those options")
@@ -1091,9 +1181,9 @@ def main():
                 save_config({**config,"interviewed":True})
             return setup_report()
         if args.mode=="managers":
-            if args.sonarr or args.radarr:
+            if args.sonarr or args.radarr or args.sabnzbd:
                 chosen=dict(config.get("managers") or {})
-                for name,value in (("sonarr",args.sonarr),("radarr",args.radarr)):
+                for name,value in (("sonarr",args.sonarr),("radarr",args.radarr),("sabnzbd",args.sabnzbd)):
                     if value and value.lower()=="off":
                         chosen.pop(name,None)
                     elif value:
@@ -1102,13 +1192,13 @@ def main():
                         chosen[name]=value.rstrip("/")
                 save_config({**config,"managers":chosen})
             return {"managers":managers_report(),"listener":listen.status(STATE),
-                    "note":"Tag only reads from Sonarr and Radarr. Each key goes in its key_file, one line, never in chat."}
+                    "note":"Tag only reads from Sonarr, Radarr and SABnzbd. Each key goes in its key_file, one line, never in chat."}
         if not config.get("roots"):
             return {"setup_required":True,"paths":"Movie and/or TV parent folders"}
         listen.serve(STATE,lambda:saved().get("roots") or {},BASE/"run",manager_imports,os.environ.get("TAG_KEYS_DIR"),args.port)
         return {"listener":"stopped"}
-    if args.sonarr or args.radarr or args.done:
-        parser.error("--sonarr and --radarr belong to managers, --done to setup")
+    if args.sonarr or args.radarr or args.sabnzbd or args.done:
+        parser.error("--sonarr, --radarr and --sabnzbd belong to managers, --done to setup")
     if args.mode=="doctor":
         s=services()
         return {"visual_reader":visual.reader(),"tools":{t:shutil.which(t) for t in TOOLS},"keys_available":{k:bool(s.key(k)) for k in e.KEY_NAMES},
@@ -1215,7 +1305,7 @@ if __name__=="__main__":
         (STATE/"stop-request").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
         print(json.dumps({"stop":"requested","note":"The run ends after the title it is working on"},indent=2))
         sys.exit(0)
-    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"]) or sys.argv[1:] in (["settings"],["doctor"]):  # they need no library lock, so they answer during a run too
+    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"]) or sys.argv[1:] in (["settings"],["doctor"]):  # they need no library lock, so they answer during a run too
         try:
             print(json.dumps(main(),ensure_ascii=False,indent=2))
         except (ValueError,OSError,e.TagError) as err:

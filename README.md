@@ -103,6 +103,8 @@ If you use Sonarr or Radarr, Tag can connect to them. It only reads from them:
   instead of by its name.
 - You can ask "what's on TV today?" or "what movies come out in the next month?" and get the
   schedule Sonarr and Radarr hold for your shows and movies.
+- You can ask "what's downloading?" or "did anything fail this week?". If you also use
+  SABnzbd, connect it the same way (`sabnzbd_api_key`) for its speed, queue and totals.
 - It can run by itself when something new is imported. A small listener on your Mac waits for
   Sonarr and Radarr to say a file arrived, then runs Tag on just that movie or show. If your
   Mac was off or asleep, it asks them what it missed and catches up.

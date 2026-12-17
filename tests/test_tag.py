@@ -521,6 +521,31 @@ class Fixture(unittest.TestCase):
         self.assertEqual(report["movies"],[{"movie":"Film","year":2026,"releases":{"disc":"2026-12-27"},"in_library":True,"monitored":False}])
         self.assertIn("setup_required",tag.upcoming(1,now))
 
+    def test_downloads(self):
+        now=1797500000.0
+        def get(name,path):
+            if "/queue" in path:
+                return {"records":[{"series":{"title":"Example"},"episode":{"seasonNumber":1,"episodeNumber":2},"size":200,"sizeleft":50,
+                                    "trackedDownloadState":"downloading","timeleft":"00:05:00","downloadClient":"SABnzbd"}]}
+            return [{"eventType":"downloadFolderImported","date":"2026-12-17T03:27:06Z","series":{"title":"Example"},"data":{"downloadClientName":"SABnzbd"}},
+                    {"eventType":"downloadFailed","date":"2026-12-17T02:00:00Z","sourceTitle":"Example.S01E03","data":{"message":"Aborted"}},
+                    {"eventType":"grabbed","date":"2026-12-17T01:00:00Z"}]
+        def sab(mode,**query):
+            if mode=="queue":
+                return {"queue":{"status":"Downloading","paused":False,"kbpersec":"20480.0","sizeleft":"1 GB","timeleft":"0:01:00","noofslots":1,
+                                 "diskspace1":"100.04","slots":[{"filename":"Manual","status":"Downloading","percentage":"10","timeleft":"0:01:00","cat":"*"}]}}
+            return {"history":{"day_size":"1 G","slots":[{"name":"Bad","status":"Failed","fail_message":"no","completed":now-60,"category":"tv"},
+                                                         {"name":"Good","status":"Completed","completed":now-60},{"name":"Old","status":"Failed","completed":now-9e6}]}}
+        with patch.object(tag,"managers",return_value={"sonarr":("u","k")}),patch.object(tag,"manager_get",side_effect=get), \
+             patch.object(tag,"sabnzbd",return_value=("u","k")),patch.object(tag,"sabnzbd_get",side_effect=sab):
+            report=tag.downloads(2,now)
+        self.assertEqual(report["now"],[{"what":"Example S01E02","from":"sonarr","status":"downloading","percent":75,"time_left":"00:05:00","client":"SABnzbd","problem":None}])
+        self.assertEqual((len(report["imported"]),report["failed"][0]["reason"],report["failed"][0]["release"]),(1,"Aborted","Example.S01E03"))
+        self.assertEqual((report["sabnzbd"]["speed_mb_per_second"],report["sabnzbd"]["finished"],[x["name"] for x in report["sabnzbd"]["failed"]]),(20.0,1,["Bad"]))
+        with patch.object(tag,"sabnzbd",return_value=("u","k")),self.assertRaises(ValueError):
+            tag.sabnzbd_get("pause")
+        self.assertIn("setup_required",tag.downloads(1,now))
+
     def test_audit_remembers_checked_files(self):
         Image.new("RGB",(40,60)).save(self.title/"poster.jpg")
         (self.title/"movie.nfo").write_text("<movie><title>Test</title></movie>")
