@@ -104,6 +104,12 @@ Terminal to paste its location):
 - "Run a tag health check." Looks for empty or tiny videos, folders with no video, leftover
   samples, episodes in the wrong season folder, duplicate titles and files left behind by a
   replaced video. It only reports.
+- "That folder is the wrong movie; it's TMDB number 603." Tag remembers the right title for the
+  folder and fills it.
+- "Replace the poster for Dune" or "use this picture as its background." The old file goes to
+  Tag's kept copies first.
+- "What copies has tag kept?" Everything Tag removes is copied first, so "put them back" works
+  until you tell it to delete the copies.
 - "Tidy up my library." When a video is replaced by a better copy, its old details, picture
   and markers are left behind under the old name. Tag lists them, and after your yes moves
   the details and picture to the new video and deletes what belongs to nothing.
@@ -140,6 +146,12 @@ It also makes Tag better at its main job:
 - It can run by itself when something new is imported. A small listener on your Mac waits for
   Sonarr and Radarr to say a file arrived, then runs Tag on just that movie or show. If your
   Mac was off or asleep, it asks them what it missed and catches up.
+
+If you want Tag to look after the library without being asked, turn on the listener and tell
+the assistant "run tag by itself once a day". It then does a full run every 24 hours as well
+as one for each import: the second look for artwork that wasn't available yet, and for folders
+you copied in by hand. "Also top up details in existing files" adds ratings, cast and trailers
+that appear later. Both are off until you ask.
 
 Tag reads from these apps. The one exception is adding a title or starting a search, which
 happens only when you ask for it and confirm. It never changes their settings, and it never

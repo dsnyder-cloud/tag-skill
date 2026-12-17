@@ -630,6 +630,121 @@ class Fixture(unittest.TestCase):
             self.assertEqual((posted[2][1],posted[2][2]["addOptions"]["monitor"]),("/api/v3/series","all"))
             self.assertEqual(len(posted),3)
 
+    def test_double_episode_titles_are_still_filled(self):
+        old=time.time()-600
+        for name in ("Example S01E01-E02.mkv","Example S01E03.mkv"):
+            (self.season/name).write_bytes(b"fixture")
+            os.utime(self.season/name,(old,old))
+        with tag.contextlib.closing(tag.Library(root=self.movies,tv_root=self.tv,data_dir=tag.STATE,auto_fetch=False)) as app, \
+             patch.object(tag.Library,"resolve",return_value=(1,"test")),patch.object(tag.Library,"fill",return_value=([],[],[])) as fill, \
+             patch.object(tag,"logo"):
+            app.scan()
+            m=[x for x in app._all() if x.get("media_type")=="tv"][0]
+            names=[p.name for p in tag.inventory(app,m)[1]]
+            self.assertIn("Example S01E03.edl",names)
+            self.assertNotIn("Example S01E01-E02.edl",names)
+            self.assertIn("Example S01E01-E02.nfo",names)
+            row=tag.process(app,m,"fill",None)
+        self.assertEqual((fill.call_count,row["issues"],len(row["notes"])),(1,[],1))
+
+    def test_top_up_match_and_markers_from_the_app(self):
+        (self.title/"movie.nfo").write_text("<movie><title>Test</title></movie>")
+        for p in (self.title/"movie.nfo",self.title):
+            os.utime(p,(time.time()-600,time.time()-600))
+        seen=[]
+        def work(app,m,mode,source):
+            seen.append((mode,bool(app.top_up_now),m.get("override"),app.adopt_edl))
+            return dict(id=m["id"],path=str(self.title),type="movie",issues=[],seasons=0,videos=1,missing=[],created=[],seconds=0.0)
+        roots={"movie":str(self.movies)}
+        with patch.object(tag,"process",side_effect=work):
+            tag.execute(roots,"fill",auto={"top_up":True,"adopt_markers":True})
+            tag.execute(roots,"fill",auto={"top_up":True})
+            tag.execute(roots,"fill")
+            self.assertEqual(seen,[("fill",True,None,True)])          # due once, then not again until its re-check time
+            matched=tag.execute(roots,"fill",str(self.title),match=603)
+            self.assertEqual((matched["matched"]["number"],seen[-1][2]),(603,603))
+            tag.execute(roots,"fill",full=True)
+            self.assertEqual(seen[-1][2],603)                          # the choice is remembered
+            with self.assertRaises(ValueError):
+                tag.execute(roots,"fill",str(self.title)+"x",match=1)
+        edl=self.season/"Example S01E01.edl"
+        edl.write_text("12.50\t71.00\t3\n")
+        self.assertEqual(tag.tag_edl_lines(edl),1)
+        edl.write_text("12.50\t71.00\t3\n1300.00\t1400.25\t3\n")
+        self.assertEqual(tag.tag_edl_lines(edl),2)
+        for other in ("12.5\t71.0\t3\n","12.50\t71.00\t0\n","12.50 71.00 3\n","12.50\t71.00\t3"):
+            edl.write_text(other)
+            self.assertEqual(tag.tag_edl_lines(edl),0)
+        edl.write_text("12.50\t71.00\t3\n")
+        with tag.contextlib.closing(tag.Library(root=self.movies,tv_root=self.tv,data_dir=tag.STATE,auto_fetch=False)) as app:
+            self.assertFalse(app.edl_is_ours(edl,{}))
+            app.adopt_edl=True
+            self.assertTrue(app.edl_is_ours(edl,{}))
+            self.assertFalse(app.edl_is_ours(edl,{"written":"1.00\t2.00\t3\n"}))
+            video=self.season/"Example S01E01.mkv"
+            video.write_bytes(b"fixture")
+            self.assertEqual(app.intro_work(video,time.time()),{"intro":True,"credits":True})
+            app.adopt_edl=False
+            self.assertIsNone(app.intro_work(video,time.time()))
+
+    def test_kept_copies_replace_and_auto(self):
+        from PIL import Image as Picture
+        poster=self.title/"poster.jpg"
+        Picture.new("RGB",(40,60),"red").save(poster)
+        original=poster.read_bytes()
+        done=tag.remove(self.roots,["poster"],confirm=True)
+        self.assertFalse(poster.exists())
+        name=done["kept"]["set"]
+        self.assertEqual([(x["set"],x["files"]) for x in tag.kept()["sets"]],[(name,1)])
+        self.assertEqual(tag.kept(restore=name)["restored"],1)
+        self.assertEqual(poster.read_bytes(),original)
+        self.assertEqual(tag.kept(restore=name),{"action":"kept","restored":0,"left_alone":1,"note":tag.kept(restore=name)["note"]})
+        self.assertIn("would_delete",tag.kept(delete=name))
+        tag.kept(delete=name,confirm=True)
+        self.assertEqual(tag.kept()["sets"],[])
+        self.assertNotIn("kept",tag.remove(self.roots,["poster"],confirm=True,keep=False))
+        Picture.new("RGB",(40,60),"red").save(poster)
+        self.cli("configure","--movies",str(self.movies),"--default","audit")
+        new=self.root/"new.png"
+        Picture.new("RGB",(50,75),"blue").save(new)
+        listed=self.cli("replace","--target",str(self.title),"--kind","poster","--source",str(new))
+        self.assertEqual((listed["found"],poster.read_bytes()==original),(1,True))
+        os.utime(self.video,(time.time()-600,time.time()-600))
+        made=self.cli("replace","--target",str(self.title),"--kind","poster","--source",str(new),"--confirm")
+        self.assertEqual((made["removed"],made["titles"][0]["picture"]),(1,"installed"))
+        with Picture.open(poster) as now:
+            self.assertEqual((now.format,now.size),("JPEG",(50,75)))
+        self.assertEqual(len(tag.kept()["sets"]),1)
+        self.assertEqual(self.cli("auto")["auto"],{"tidy":False,"top_up":False,"adopt_markers":False,"full_run_hours":0})
+        self.cli("tidy","--auto","on")
+        saved=self.cli("auto","--top-up","on","--adopt-markers","on","--full-run-hours","24")["auto"]
+        self.assertEqual(saved,{"tidy":True,"top_up":True,"adopt_markers":True,"full_run_hours":24})
+        self.cli("configure","--movies",str(self.movies),"--default","audit")
+        self.assertEqual(json.loads(tag.CONFIG.read_text())["auto"]["full_run_hours"],24)
+
+    def test_listener_regular_full_run(self):
+        import listen
+        now=[1000.0]
+        ran=[]
+        hours=[2]
+        worker=listen.Listener(tag.STATE,lambda:self.roots,lambda folder:ran.append(folder) or ("done",""),lambda since:[],
+                               clock=lambda:now[0],settings=lambda:{"full_run_hours":hours[0]})
+        worker.step()
+        now[0]+=3600
+        worker.step()
+        self.assertEqual(ran,[])
+        now[0]+=3700
+        worker.step()
+        self.assertEqual(ran,[listen.FULL])
+        worker.step()
+        now[0]+=3600
+        worker.step()
+        self.assertEqual(ran,[listen.FULL])
+        hours[0]=0
+        now[0]+=99999
+        worker.step()
+        self.assertEqual(ran,[listen.FULL])
+
     def test_audit_remembers_checked_files(self):
         Image.new("RGB",(40,60)).save(self.title/"poster.jpg")
         (self.title/"movie.nfo").write_text("<movie><title>Test</title></movie>")

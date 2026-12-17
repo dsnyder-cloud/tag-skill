@@ -307,6 +307,21 @@ def logo_bytes(data):
     return buf.getvalue()
 
 
+REPLACE_FILES = {"poster": "poster.jpg", "fanart": "fanart.jpg", "banner": "banner.jpg", "logo": "clearlogo.png"}
+
+
+def art_bytes(data):
+    """A picture the person supplied, as the JPEG Tag stores for posters, backgrounds and banners."""
+    with Image.open(io.BytesIO(data)) as src:
+        if src.width * src.height > 60000000 or getattr(src, "is_animated", False):
+            raise ValueError("Oversized or animated picture")
+        if src.format == "JPEG":
+            return data
+        out = io.BytesIO()
+        src.convert("RGB").save(out, "JPEG", quality=92)
+        return out.getvalue()
+
+
 def save_logo(app, m, data):
     root, folder = app.show_dir(m)
     data = logo_bytes(data)
@@ -362,8 +377,42 @@ def logo(app, m, row):
         if (row_path:=Path(row["path"])/name).is_file() and not row_path.is_symlink()]
 
 
+def tag_edl_lines(path):
+    """How many lines an .edl has if it is exactly in the form Tag writes (start, end, action 3), else 0."""
+    try:
+        if path.is_symlink() or path.stat().st_size > 4096:
+            return 0
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 0
+    lines = text.splitlines()
+    return len(lines) if text.endswith("\n") and 0 < len(lines) <= 2 and all(re.fullmatch(r"\d+\.\d{2}\t\d+\.\d{2}\t3", x) for x in lines) else 0
+
+
 class Library(e.App):
     art_rejected = {}
+    adopt_edl = False
+
+    def edl_is_ours(self, path, state):
+        if e.App.edl_is_ours(path, state):
+            return True
+        # With adopt_edl, an .edl in Tag's own form that this copy has no record of writing (the Tag app made it) counts as Tag's.
+        return bool(self.adopt_edl and (not state or state.get("written") is None) and tag_edl_lines(path))
+
+    def intro_work(self, video, now):
+        need = super().intro_work(video, now)
+        if need is None and self.adopt_edl:
+            state = self.intro_get(video)
+            edl = video.with_suffix(".edl")
+            try:
+                replaced = bool(state) and state.get("version") != self.video_version(video)
+            except OSError:
+                return None
+            if not state and tag_edl_lines(edl) == 1:
+                return {"intro": True, "credits": True}   # the app's early files hold the intro only
+            if replaced and state.get("written") and e.file_version(edl) and e.App.edl_is_ours(edl, state):
+                return {"intro": True, "credits": True}   # Tag's markers for a copy of the video that has been replaced
+        return need
 
     def visual_fallback(self,video,state,need,show,info,hint):
         duration=state["duration"]
@@ -517,8 +566,9 @@ def inventory(app,m):
                 seasons[n] = videos
                 files += [folder/app.season_art_name(folder,n,k) for k,kind in (("poster","season-poster"),("banner","banner")) if kind not in skip]
                 for p in videos:
+                    plain = not re.search(r"(?i)s\d+e\d+[- ._]*(?:e|-\d)\d+",p.stem) and e.episode_numbers(p.name)[0]==n
                     files += [path for kind,path in (("nfo",p.with_suffix(".nfo")),("episode-thumb",p.with_name(p.stem+"-thumb.jpg")),
-                                                     ("markers",p.with_suffix(".edl"))) if kind not in skip]
+                                                     ("markers",p.with_suffix(".edl"))) if kind not in skip and (kind!="markers" or plain)]
         videos = [p for group in seasons.values() for p in group]
     else:
         videos = [p for p in folder.iterdir() if usable(p)]
@@ -577,14 +627,21 @@ def process(app,m,mode,source):
         row["issues"].append("Empty or recently modified video, retry after it settles")
     elif mode!="audit" and any(p.is_symlink() for p in files):
         row["issues"].append("Review symlinked sidecars")
-    elif mode!="audit" and any(re.search(r"(?i)s\d+e\d+[- ._]*(?:e|-\d)\d+",p.stem) or
-            e.episode_numbers(p.name)[0]!=n for n,group in seasons.items() for p in group):
-        row["issues"].append("Review multi-episode files or season numbering")
     elif mode!="audit":
+        # Files holding several episodes, or numbered for another season, get details and pictures like any other
+        # (as the Tag app does) but no markers: their timings cannot be compared with their neighbours'.
+        odd={p for n,group in seasons.items() for p in group
+             if re.search(r"(?i)s\d+e\d+[- ._]*(?:e|-\d)\d+",p.stem) or e.episode_numbers(p.name)[0]!=n}
+        if odd:
+            row["notes"]=["%d file(s) hold several episodes or are numbered for another season: no markers for them"%len(odd)]
         app.created = {}
-        app.enrich = mode=="enrich"
+        app.enrich = mode=="enrich" or bool(getattr(app,"top_up_now",False))
         if mode=="install-logo":
             row["logo"]="installed" if save_logo(app,m,source.read_bytes()) else "preserved"
+        elif mode=="install-art":
+            root,_=app.show_dir(m)
+            made=e.install_file(root,m["folder"],app.art_name,app.data_dir,m["id"],art_bytes(source.read_bytes()),"art",create_only=True)
+            row["picture"]="installed" if made else "preserved"
         elif mode!="markers" and (missing or app.enrich):
             match = attempt(lambda:app.resolve(m))
             if match:
@@ -610,6 +667,7 @@ def process(app,m,mode,source):
                 app.visual_errors=[]
                 row["detection"]=[]
                 for n,group in seasons.items():
+                    group=[v for v in group if v not in odd]
                     due={v:need for v in group if (need:=app.intro_work(v,now))}
                     if due and attempt(lambda:app.intro_season(show,n,group,due,now)) is False:
                         row["issues"].append("Detection provider requested a pause")
@@ -940,7 +998,65 @@ def remove_matches(folder,kinds,level):
     return out
 
 
-def remove(roots,kinds,folders=(),target=None,confirm=False):
+def keep_copy(stamp,manifest,path):
+    """Copy a file about to be deleted into .state/kept/<stamp>/, and note where it came from."""
+    copy=STATE/"kept"/stamp/("%05d-%s"%(len(manifest),path.name))
+    copy.parent.mkdir(parents=True,exist_ok=True)
+    shutil.copyfile(path,copy)
+    if copy.stat().st_size!=path.stat().st_size:
+        raise ValueError("The kept copy is incomplete")
+    manifest.append({"from":str(path),"copy":copy.name})
+    (copy.parent/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False))
+
+
+def kept(restore=None,delete=None,confirm=False):
+    """The copies Tag kept of files it removed: list them, put a set back, or delete a set for good."""
+    base=STATE/"kept"
+    sets={}
+    for folder in sorted(base.iterdir()) if base.is_dir() else []:
+        try:
+            manifest=json.loads((folder/"manifest.json").read_text())
+        except (OSError,ValueError):
+            continue
+        sets[folder.name]=(folder,manifest)
+    chosen=restore or delete
+    if chosen:
+        if chosen not in sets:
+            raise ValueError("No kept set with that name")
+        folder,manifest=sets[chosen]
+        if restore:
+            back,skipped=0,0
+            for row in manifest:
+                target=Path(row["from"])
+                if target.exists() or not target.parent.is_dir():
+                    skipped+=1
+                    continue
+                directory_fd=os.open(target.parent,os.O_RDONLY|os.O_DIRECTORY)
+                temporary=".tag-"+os.urandom(8).hex()+".tmp"
+                try:
+                    fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644,dir_fd=directory_fd)
+                    with os.fdopen(fd,"wb") as output:
+                        output.write((folder/row["copy"]).read_bytes())
+                    try:
+                        e.publish_new(temporary,target.name,directory_fd)
+                        back+=1
+                    except FileExistsError:
+                        skipped+=1
+                finally:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(temporary,dir_fd=directory_fd)
+                    os.close(directory_fd)
+            return {"action":"kept","restored":back,"left_alone":skipped,"note":"Files that exist again, or whose folder is gone, were left alone. The copies are still kept."}
+        if not confirm:
+            return {"action":"kept","would_delete":{"set":chosen,"files":len(manifest)},"note":"Nothing was deleted. Add --confirm to delete these copies for good."}
+        shutil.rmtree(folder)
+        return {"action":"kept","deleted":{"set":chosen,"files":len(manifest)}}
+    return {"action":"kept","sets":[{"set":name,"files":len(manifest),"megabytes":round(sum((folder/row["copy"]).stat().st_size for row in manifest if (folder/row["copy"]).exists())/1048576,1),
+                                     "example":manifest[0]["from"] if manifest else None} for name,(folder,manifest) in sets.items()],
+            "folder":str(base)}
+
+
+def remove(roots,kinds,folders=(),target=None,confirm=False,keep=True):
     """List (default) or delete Tag's sidecar files of the chosen kinds. Videos are never touched."""
     unknown=set(kinds)-set(REMOVE_KINDS)
     if not kinds or unknown:
@@ -991,6 +1107,7 @@ def remove(roots,kinds,folders=(),target=None,confirm=False):
         log=STATE/("removed-"+time.strftime("%Y%m%dT%H%M%S")+".log")
         progress=Progress("remove",{"kinds":list(kinds)},target)
         progress.write(force=True,stage="removing",total=len(found))
+        stamp,manifest=time.strftime("%Y%m%dT%H%M%S"),[]
         with log.open("a") as lines:
             for root,folder,kind,name,size in found:
                 if stop_requested():
@@ -1003,6 +1120,8 @@ def remove(roots,kinds,folders=(),target=None,confirm=False):
                         import stat as stat_module
                         if not stat_module.S_ISREG(info.st_mode):
                             raise ValueError("Not a regular file")
+                        if keep:
+                            keep_copy(stamp,manifest,folder/name)
                         os.unlink(name,dir_fd=directory_fd)
                     finally:
                         os.close(directory_fd)
@@ -1014,9 +1133,11 @@ def remove(roots,kinds,folders=(),target=None,confirm=False):
                 progress.write()
         progress.write(force=True,stage="finished")
         report["removed_list"]=str(log)
+        if keep and manifest:
+            report["kept"]={"set":stamp,"files":len(manifest),"note":"Copies are kept; `kept --restore %s` puts them back"%stamp}
     report["removed"]=removed
     if not confirm:
-        report["note"]="Nothing was removed. This is the list only; run again with --confirm to delete these files. Deleted files cannot be brought back by Tag."
+        report["note"]="Nothing was removed. This is the list only; run again with --confirm to delete these files. "+("Tag keeps a copy of each, which `kept` lists and can put back." if keep else "No copies will be kept.")
     report["summary"]={"found":len(found),"removed":removed,"issues":len(report["failed"])}
     return report
 
@@ -1036,7 +1157,12 @@ def merge_rows(first,second):
     return row
 
 
-def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=2,full=False,between=None,skip=None):
+def details_due(m,now):
+    """True when a title's existing NFOs have not been looked at since it changed, or their re-check time has come."""
+    return bool(m.get("has_nfo")) and (m.get("details_seen")!=m.get("fingerprint") or m.get("details_next",0)<=now)
+
+
+def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=2,full=False,between=None,skip=None,auto=None,match=None,art_name=None):
     check_roots(roots)
     if target is not None and (not target.strip() or not Path(target).is_absolute()):
         raise ValueError("Use an exact absolute title path")
@@ -1060,6 +1186,10 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
             old=json.loads(folders.read_text()) if folders.is_file() and not full else {}
         except (OSError,ValueError):
             old={}
+        auto=auto or {}
+        app.adopt_edl=bool(auto.get("adopt_markers"))
+        app.art_name=art_name
+        top_up=bool(auto.get("top_up")) and "nfo" not in (skip or ())
         app.skip=frozenset(skip or ())
         if old.pop("__skip",None)!=sorted(app.skip):  # remembered rows were made under other choices of what to fill
             for record in old.values():
@@ -1083,6 +1213,12 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
         # complete runs in two passes: details and artwork for every title first, markers (the slow part) last.
         passes=("fill","markers") if mode=="complete" else (mode,)
         rows={}
+        if match is not None:   # the person named the right title for this folder
+            if len(items)!=1:
+                raise ValueError("Target not found")
+            app.match(items[0]["id"],match)
+            items=[app.get(items[0]["id"])]
+            report["matched"]={"folder":items[0]["folder"],"number":int(match)}
         for number,step in enumerate(passes):
             label={"fill":"details and artwork","markers":"markers"}.get(step,"working") if len(passes)>1 else "working"
             progress.data["done"]=progress.data["unchanged"]=0  # both count titles within the current pass
@@ -1098,11 +1234,19 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
                     row=record.get("row") if place in app.folder_cache["hits"] else None
                     waiting=[name for name in row["missing"] if not (step=="fill" and name.endswith(".edl"))] if row else []  # markers are not fill's work
                     reuse=row and (row["checked"] if step=="audit" else step in ("fill","logos","markers") and not waiting and not row["issues"])
-                    if reuse:
+                    # Existing NFOs are topped up (ratings, cast, trailers that arrived later) when the title is due, about weekly.
+                    app.top_up_now=top_up and step=="fill" and match is None and details_due(m,time.time())
+                    if match is not None:
+                        reuse=False
+                    if reuse and not app.top_up_now:
                         app.seen_files.update(Path(x) for x in record.get("files",[]))
                         row={**{k:v for k,v in row.items() if k!="checked"},"created":[],"seconds":0.0,"unchanged":True}
                     else:
                         row=process(app,m,step,source)
+                        if app.top_up_now and not any("retry after it settles" in x for x in row["issues"]):
+                            current=app.get(m["id"])
+                            current.update(details_seen=current.get("fingerprint"),details_next=time.time()+app.DETAILS_RECHECK+60,details_checked=time.time())
+                            app._save(current)
                         if record and step in ("audit","fill","logos","markers") and not row["created"] and "detection" not in row:
                             record["row"]={**{k:row[k] for k in ("id","path","type","issues","seasons","videos","missing")},"checked":step=="audit"}
                             record["files"]=[str(x) for x in app.last_files]
@@ -1142,7 +1286,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request","match","replace","kept","auto"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
@@ -1166,6 +1310,13 @@ def main():
     parser.add_argument("--tvdb",type=int,help="With request: the show's TVDB number")
     parser.add_argument("--profile",help="With request: the quality profile's name, if not the usual one")
     parser.add_argument("--search",action="store_true",help="With request: search for what is missing of a title that is already there")
+    parser.add_argument("--no-copy",action="store_true",help="With remove: do not keep a copy of what is deleted")
+    parser.add_argument("--restore",help="With kept: put this set's files back where they are missing")
+    parser.add_argument("--forget",help="With kept: delete this set of copies for good (needs --confirm)")
+    parser.add_argument("--tidy",choices=("on","off"),help="With auto: the listener tidies a title before filling it")
+    parser.add_argument("--top-up",choices=("on","off"),help="With auto: ordinary runs also add missing details to NFOs that already exist")
+    parser.add_argument("--adopt-markers",choices=("on","off"),help="With auto: treat .edl files in Tag's own form as Tag's, so they can be updated")
+    parser.add_argument("--full-run-hours",type=int,help="With auto: the listener starts a full run this often; 0 for never")
     parser.add_argument("--done",action="store_true",help="With setup: the first-run questions have all been asked")
     parser.add_argument("--kind",action="append",choices=tuple(REMOVE_KINDS),help="With remove: what to remove. Repeat for more")
     parser.add_argument("--confirm",action="store_true",help="With remove: really delete. Without it the files are only listed")
@@ -1180,10 +1331,62 @@ def main():
     if args.mode in ("progress","stop"):
         parser.error(args.mode+" takes no options")
     this=sys.modules[__name__]
+    auto=dict(config.get("auto") or {})
+    if args.mode=="auto" or (args.mode=="tidy" and args.auto):
+        for key,value in (("tidy",args.tidy or args.auto),("top_up",args.top_up),("adopt_markers",args.adopt_markers)):
+            if value:
+                auto[key]=value=="on"
+        if args.full_run_hours is not None:
+            if not 0<=args.full_run_hours<=24*30:
+                parser.error("--full-run-hours is 0 (never) to 720")
+            auto["full_run_hours"]=args.full_run_hours
+        if auto!=(config.get("auto") or {}):
+            save_config({**config,"auto":auto})
+        return {"auto":{"tidy":bool(auto.get("tidy")),"top_up":bool(auto.get("top_up")),"adopt_markers":bool(auto.get("adopt_markers")),
+                        "full_run_hours":auto.get("full_run_hours") or 0},
+                "meaning":{"tidy":"the listener tidies a title's left-behind files before filling it after an import",
+                           "top_up":"ordinary runs also add missing details (ratings, cast, trailers) to NFOs that already exist, about weekly per title",
+                           "adopt_markers":".edl files in Tag's own form that this copy did not write (the Tag app's) are treated as Tag's and updated",
+                           "full_run_hours":"the listener starts a full run of the saved default action this often (0 = never)"}}
+    if args.tidy or args.top_up or args.adopt_markers or args.full_run_hours is not None:
+        parser.error("Those options belong to auto")
+    if args.mode=="kept":
+        if args.restore and args.forget:
+            parser.error("One of --restore or --forget")
+        return kept(args.restore,args.forget,args.confirm)
+    if args.restore or args.forget:
+        parser.error("--restore and --forget belong to kept")
+    if args.mode=="match":
+        library=roots or config.get("roots")
+        number=args.tmdb or args.tvdb
+        if not library or not args.target or not number:
+            parser.error("match needs --target and --tmdb NUMBER (movie) or --tvdb NUMBER (show)")
+        return execute(library,"fill",args.target,match=number,skip=config.get("skip"),auto=auto)
+    if args.mode=="replace":
+        library=roots or config.get("roots")
+        kinds=list(dict.fromkeys(args.kind or ()))
+        if not library or not args.target or len(kinds)!=1 or kinds[0]=="video-thumb":
+            parser.error("replace needs --target and one --kind")
+        if args.source and (kinds[0] not in REPLACE_FILES or not args.source.is_absolute() or args.source.stat().st_size>e.MAX_IMAGE_BYTES):
+            parser.error("--source is an absolute picture file, for kinds: "+", ".join(REPLACE_FILES))
+        fill_kind={"markers":"markers"}.get(kinds[0],kinds[0])
+        if not args.source and fill_kind in (config.get("skip") or ()):
+            parser.error("That kind is turned off (./run kinds), so Tag would not make it again")
+        report=remove(library,kinds,(),args.target,args.confirm)
+        if kinds[0] in REPLACE_FILES and args.source:   # only the title's own picture, not its seasons'
+            pass
+        if not args.confirm:
+            report["note"]="Nothing was changed. With --confirm these files are moved to Tag's kept copies and made again"+(" from the picture given." if args.source else ".")
+            return report
+        if args.source and kinds[0]=="logo":
+            again=execute(library,"install-logo",args.target,args.source,skip=config.get("skip"),auto=auto)
+        elif args.source:
+            again=execute(library,"install-art",args.target,args.source,skip=config.get("skip"),auto=auto,art_name=REPLACE_FILES[kinds[0]])
+        else:
+            again=execute(library,"markers" if kinds[0]=="markers" else "fill",args.target,skip=config.get("skip"),auto=auto)
+        return {"action":"replace","removed":report["removed"],"kept":report.get("kept"),"made":again["summary"]["created"],
+                "titles":again["titles"],"summary":again["summary"]}
     if args.mode=="tidy":
-        if args.auto:
-            save_config({**config,"auto_tidy":args.auto=="on"})
-            return {"auto_tidy":args.auto=="on","note":"When on, the listener tidies a title's left-behind files before it fills it"}
         library=roots or config.get("roots")
         if not library:
             return {"setup_required":True,"paths":"Movie and/or TV parent folders"}
@@ -1232,7 +1435,7 @@ def main():
         if not config.get("roots"):
             return {"setup_required":True,"paths":"Movie and/or TV parent folders"}
         listen.serve(STATE,lambda:saved().get("roots") or {},BASE/"run",manager_imports,os.environ.get("TAG_KEYS_DIR"),args.port,
-                     tidy_first=lambda:bool(saved().get("auto_tidy")))
+                     settings=lambda:saved().get("auto") or {})
         return {"listener":"stopped"}
     if args.sonarr or args.radarr or args.sabnzbd or args.done:
         parser.error("--sonarr, --radarr and --sabnzbd belong to managers, --done to setup")
@@ -1276,9 +1479,9 @@ def main():
         folders=args.folder or config.get("thumb_folders") or []
         if (set(kinds)-{"video-thumb"} and not library) or ("video-thumb" in kinds and not folders):
             return {"setup_required":True,"paths":"Folders to remove from: --movies/--tv, or --folder for video-thumb"}
-        return remove(library,kinds,folders,args.target,args.confirm)
-    if args.kind or args.confirm:
-        parser.error("--kind and --confirm belong to remove")
+        return remove(library,kinds,folders,args.target,args.confirm,keep=not args.no_copy)
+    if args.kind or args.confirm or args.no_copy:
+        parser.error("--kind, --confirm and --no-copy belong to remove")
     if args.folder or args.save:
         parser.error("--folder and --save belong to thumbs")
     if args.mode=="settings":
@@ -1287,7 +1490,7 @@ def main():
         if not roots or not args.default or args.target or args.source:
             parser.error("Supply all desired roots and --default together")
         check_roots(roots)
-        config={**{k:v for k,v in config.items() if k in ("thumb_folders","skip","managers","interviewed","auto_tidy")},"roots":roots,"default":args.default}
+        config={**{k:v for k,v in config.items() if k in ("thumb_folders","skip","managers","interviewed","auto")},"roots":roots,"default":args.default}
         temp=CONFIG.with_suffix(".new")
         temp.write_text(json.dumps(config,indent=2)+"\n")
         temp.replace(CONFIG)
@@ -1312,7 +1515,7 @@ def main():
     if args.mode is None and config.get("thumb_folders"):
         # A bare run does everything saved. Thumbnails come after details and artwork and before the slow markers.
         between=lambda report: report.__setitem__("thumbs",saved_thumbs(config["thumb_folders"]))
-    return execute(roots,mode,args.target,args.source,fast=args.fast,workers=args.workers,full=args.full,between=between,skip=config.get("skip"))
+    return execute(roots,mode,args.target,args.source,fast=args.fast,workers=args.workers,full=args.full,between=between,skip=config.get("skip"),auto=auto)
 
 
 def saved_thumbs(folders):
@@ -1342,7 +1545,7 @@ if __name__=="__main__":
         (STATE/"stop-request").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
         print(json.dumps({"stop":"requested","note":"The run ends after the title it is working on"},indent=2))
         sys.exit(0)
-    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"],["health"],["library"],["news"],["request"]) or sys.argv[1:] in (["settings"],["doctor"]):  # they need no library lock, so they answer during a run too
+    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"],["health"],["library"],["news"],["request"],["auto"]) or sys.argv[1:] in (["settings"],["doctor"],["kept"]):  # they need no library lock, so they answer during a run too
         try:
             print(json.dumps(main(),ensure_ascii=False,indent=2))
         except (ValueError,OSError,e.TagError) as err:

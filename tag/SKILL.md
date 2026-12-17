@@ -81,11 +81,26 @@ Setting it up, only when the person asks for it:
 - `./run news --days N` (default 7) is "what's new": what arrived, what Tag made, removed or tidied, and what the listener is doing.
 - `./run request` is the only action that changes anything in Sonarr or Radarr. `--find "name" --type movie|show` only looks up and lists matches with their numbers. `--tmdb N` (movie) or `--tvdb N` (show) without `--confirm` shows what would be added, where and with which quality profile (`--profile` picks another); with `--search` it is a search for what is missing of a title already there. Add `--confirm` only after the person has seen exactly that and said yes, once per title. Never add or search on your own initiative, and never as a guess between several matches.
 
+## Running by itself, and fixing things by hand
+
+`./run auto` shows four switches, all off until the person turns them on, and saves the ones given:
+- `--full-run-hours N`: the listener starts a full run of the saved default action every N hours (24 is usual, 0 is never). This is the second look for things that were not available on the day a title arrived, and it picks up folders that did not come through Sonarr or Radarr. It needs the listener to be running.
+- `--top-up on`: ordinary fill and complete runs also add missing details (ratings, cast, trailers, IDs) to NFO files that already exist, add-only, when a title has changed or about once a week. Without it only `enrich` does that. The first run after turning it on looks at every title, so it takes much longer than usual.
+- `--adopt-markers on`: for people who used the Tag app. An .edl in exactly Tag's form that this copy has no record of writing is treated as Tag's own: one holding only one line is detected again so it gets both intro and credits, and it may be rewritten. Leave it off if another program writes .edl files in the library.
+- `--tidy on`: the listener tidies a title's left-behind files before filling it after an import.
+
+A show with a file that holds several episodes, or is numbered for another season, is filled like any other; only those files get no markers, and the title's row carries a note saying so.
+
+Fixing one title, always with `--target` and the exact folder:
+- Wrong match: `./run match --target … --tmdb N` (movie) or `--tvdb N` (show) saves the right title for the folder and fills it. The choice is remembered. Files already made for the wrong title stay until replaced.
+- `./run replace --target … --kind poster|fanart|banner|logo|nfo|season-poster|episode-thumb|markers` lists that kind for the title; with `--confirm` (after the person's yes) the files go to Tag's kept copies and are made again. For poster, fanart, banner and logo, `--source /full/path/picture` installs the person's own picture instead of fetching one. A kind that is turned off cannot be made again without a `--source`.
+- `./run kept` lists the copies Tag kept of files it removed; `--restore NAME` puts a set back wherever the file is still missing; `--forget NAME --confirm` deletes a set for good, only when the person asks.
+
 ## Removing a kind of file
 
 `./run remove --kind banner` (repeat --kind for more) removes one kind of Tag's sidecar files from every title in the saved libraries, or from one-time --movies/--tv roots, or one title with --target. Kinds: banner, fanart, poster, season-poster, logo, episode-thumb, nfo, markers (the .edl files) and video-thumb (the hidden thumbnails in the saved or given --folder video folders). Only Tag's own file names are matched (banner.jpg, seasonNN-banner.jpg, fanart.jpg, poster.jpg, clearlogo.png, movie.nfo, tvshow.nfo, and the .nfo, -thumb.jpg and .edl beside a video); videos, other pictures and hidden files are never touched.
 
-Without --confirm nothing is deleted: the command only lists how many files of each kind it found, their size and some examples. Always run that list first, tell the user the counts and wait for a clear yes before running the same command with --confirm. Deletion is permanent as far as Tag is concerned (a network drive's own recycle bin may still hold the files); the deleted paths are saved in the file named by removed_list. Never choose kinds the user did not name. Tell the user that a later fill or complete makes removed files again unless that kind is turned off with `./run kinds --off`; offer to turn it off.
+Without --confirm nothing is deleted: the command only lists how many files of each kind it found, their size and some examples. Always run that list first, tell the user the counts and wait for a clear yes before running the same command with --confirm. Tag keeps a copy of every file it removes (the kept set named in the answer; `./run kept` lists and restores them), unless `--no-copy` is given, which is only for when the person says they want no copies. The deleted paths are also saved in the file named by removed_list. Never choose kinds the user did not name. Tell the user that a later fill or complete makes removed files again unless that kind is turned off with `./run kinds --off`; offer to turn it off.
 
 ## Background review
 

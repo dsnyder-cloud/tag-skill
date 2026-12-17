@@ -16,6 +16,7 @@ RETRY = 300        # wait before trying a folder again (another run is going, th
 CATCH_UP = 3600    # ask the managers what was imported, in case a message was lost
 TRIES = 12
 PORT = 8793
+FULL = "(full run)"   # the queue entry for a regular run of everything
 
 
 def local_folder(roots, kind, remote):
@@ -38,7 +39,8 @@ def hook_folder(roots, payload):
 
 
 class Listener:
-    def __init__(self, state, roots, run, imports, clock=time.time):
+    def __init__(self, state, roots, run, imports, clock=time.time, settings=lambda: {}):
+        self.settings = settings
         self.file, self.roots, self.run, self.imports, self.clock = Path(state) / "listen.json", roots, run, imports, clock
         self.lock = threading.Lock()
         try:
@@ -105,6 +107,13 @@ class Listener:
         self.tick = now
         if woke or now - self.caught_up > CATCH_UP:
             self.catch_up()
+        hours = self.settings().get("full_run_hours") or 0
+        with self.lock:
+            last = self.data.setdefault("full_run", now)   # counted from when the listener first saw the setting
+        if hours and now - last >= hours * 3600 and FULL not in self.data["queue"]:
+            with self.lock:
+                self.data["full_run"] = now
+            self.add(FULL, delay=0, why="regular run")
         with self.lock:
             ready = sorted((entry["due"], folder) for folder, entry in self.data["queue"].items() if entry["due"] <= now)
             if not ready:
@@ -185,16 +194,18 @@ def token(keys_dir, state):
     return value
 
 
-def run_tag(launcher, tidy_first=lambda: False):
+def run_tag(launcher, settings=lambda: {}):
     def run(folder):
-        if not Path(folder).is_dir():
+        everything = folder == FULL
+        if not everything and not Path(folder).is_dir():
             return "later", "the folder is not there (is the media share connected?)"
         try:
-            if tidy_first():   # files left behind by the video this import replaced
+            if not everything and settings().get("tidy"):   # files left behind by the video this import replaced
                 tidied = subprocess.run([str(launcher), "tidy", "--target", folder, "--confirm"], capture_output=True, text=True, timeout=3600)
                 if "Resource temporarily unavailable" in tidied.stderr:
                     return "later", "busy"
-            done = subprocess.run([str(launcher), "complete", "--target", folder], capture_output=True, text=True, timeout=12 * 3600)
+            command = [str(launcher)] if everything else [str(launcher), "complete", "--target", folder]
+            done = subprocess.run(command, capture_output=True, text=True, timeout=(72 if everything else 12) * 3600)
         except subprocess.TimeoutExpired:
             return "failed", "took too long"
         if "Resource temporarily unavailable" in done.stderr:
@@ -208,7 +219,7 @@ def run_tag(launcher, tidy_first=lambda: False):
         if report.get("stopped"):
             return "later", "busy"
         rows = report.get("titles") or []
-        if any("retry after it settles" in issue for row in rows for issue in row.get("issues", [])):
+        if not everything and any("retry after it settles" in issue for row in rows for issue in row.get("issues", [])):
             return "later", "the video is still new"
         made = sum(len(row.get("created") or []) for row in rows)
         issues = [issue for row in rows for issue in row.get("issues", [])]
@@ -231,11 +242,11 @@ def status(state):
             "queue": sorted(data.get("queue") or {}), "recent": (data.get("log") or [])[-8:]}
 
 
-def serve(state, roots, launcher, imports, keys_dir, port=PORT, tidy_first=lambda: False):
+def serve(state, roots, launcher, imports, keys_dir, port=PORT, settings=lambda: {}):
     state = Path(state)
     with (state / "lock-listen").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)   # one listener only
-        listener = Listener(state, roots, run_tag(launcher, tidy_first), imports)
+        listener = Listener(state, roots, run_tag(launcher, settings), imports, settings=settings)
         server = http.server.ThreadingHTTPServer(("0.0.0.0", port), listener.handler(token(keys_dir, state)))
         with listener.lock:
             listener.data["port"] = port
