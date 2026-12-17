@@ -702,7 +702,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
         rows={}
         for number,step in enumerate(passes):
             label={"fill":"details and artwork","markers":"markers"}.get(step,"working") if len(passes)>1 else "working"
-            progress.data["done"]=0
+            progress.data["done"]=progress.data["unchanged"]=0  # both count titles within the current pass
             progress.write(force=True,stage=label,total=len(items))
             for m in items:
                 if stop_requested():
