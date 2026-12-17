@@ -543,6 +543,16 @@ def stat_version(info):
     return str(info.st_mtime_ns) + "-" + str(info.st_size) if info is not None and stat.S_ISREG(info.st_mode) else None
 
 
+def nfo_is_details(path):
+    """True when an .nfo holds details (XML), not a download's plain-text notes about the release."""
+    try:
+        with open(path, "rb") as source:
+            head = source.read(4096)
+    except OSError:
+        return False
+    return head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<")
+
+
 def file_version(path):
     try:
         info = path.lstat()
@@ -3017,7 +3027,8 @@ class App:
                 return root, movie["folder"], "tvshow.nfo", "tvshow", ["tvshow.nfo"]
             videos = sorted((p for p in show.iterdir() if p.suffix.lower() in VIDEO_EXTENSIONS and p.is_file() and not p.is_symlink()), key=lambda p: -p.stat().st_size)
             names = ["movie.nfo"] + [p.stem + ".nfo" for p in videos]
-            existing = [name for name in dict.fromkeys(names) if file_version(show / name)]
+            # A download's own text file about the release can share the video's name; only real details count.
+            existing = [name for name in dict.fromkeys(names) if file_version(show / name) and nfo_is_details(show / name)]
             choice = file if file in existing else (existing[0] if existing else "movie.nfo")
             return root, movie["folder"], choice, "movie", existing or ["movie.nfo"]
         if not tv:

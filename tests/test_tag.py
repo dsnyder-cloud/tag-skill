@@ -267,6 +267,16 @@ class Fixture(unittest.TestCase):
         row=self.cli("audit")["titles"][0]
         self.assertEqual((row["missing"],row.get("unchanged")),(["poster.jpg","fanart.jpg","clearlogo.png","movie.nfo"],None))
 
+    def test_release_notes_are_not_details(self):
+        notes=self.title/"Film.nfo"
+        notes.write_text("Title: Test (2000)\n\nGeneral\nFormat : Matroska\n")
+        self.cli("configure","--movies",str(self.movies),"--default","audit")
+        self.assertIn("movie.nfo",self.cli("audit")["titles"][0]["missing"])
+        notes.write_text("<movie><title>Test</title></movie>")
+        os.utime(self.title,(2,2))
+        missing=self.cli("audit")["titles"][0]["missing"]
+        self.assertFalse([name for name in missing if name.endswith(".nfo")])
+
     def test_progress_report(self):
         self.assertFalse(tag.progress_report()["running"])
         tag.execute({"movie":str(self.movies)},"audit")
@@ -631,6 +641,31 @@ class Fixture(unittest.TestCase):
             self.assertEqual((posted[2][1],posted[2][2]["addOptions"]["monitor"]),("/api/v3/series","all"))
             self.assertEqual(len(posted),3)
 
+    def test_release_notes_beside_episodes_are_set_aside(self):
+        old=time.time()-600
+        video=self.season/"Example S01E03.mkv"
+        video.write_bytes(b"fixture")
+        os.utime(video,(old,old))
+        notes=video.with_suffix(".nfo")
+        notes.write_text("Complete name : Example.S01E03.1080p\nFormat : Matroska\n")
+        (self.tv/"Example"/"tvshow.nfo").write_text("Example release group notes\n")
+        with tag.contextlib.closing(tag.Library(root=self.movies,tv_root=self.tv,data_dir=tag.STATE,auto_fetch=False)) as app, \
+             patch.object(tag.Library,"resolve",return_value=(1,"test")),patch.object(tag.Library,"fill",return_value=([],[],[])) as fill, \
+             patch.object(tag,"logo"):
+            app.scan()
+            m=[x for x in app._all() if x.get("media_type")=="tv"][0]
+            audit=tag.process(app,m,"audit",None)
+            self.assertTrue(notes.is_file())                      # a check changes nothing
+            self.assertTrue(any("notes, not details" in issue for issue in audit["issues"]))
+            row=tag.process(app,m,"fill",None)
+        self.assertTrue(fill.called)
+        self.assertFalse(notes.exists())
+        self.assertIn("Matroska",(self.season/"Example S01E03.release.txt").read_text())
+        self.assertTrue((self.tv/"Example"/"tvshow.release.txt").is_file())
+        self.assertIn("Season 1/Example S01E03.nfo",row["missing"])
+        self.assertIn("tvshow.nfo",row["missing"])
+        self.assertEqual(len(row["notes"]),2)
+
     def test_double_episode_titles_are_still_filled(self):
         old=time.time()-600
         for name in ("Example S01E01-E02.mkv","Example S01E03.mkv"):
@@ -964,10 +999,13 @@ class Fixture(unittest.TestCase):
         p=self.title/"movie.nfo"
         p.write_text("<movie><title>Test</title></movie>\nhttps://www.themoviedb.org/movie/170\nhttps://www.imdb.com/title/tt0289043")
         tag.validate(p)
-        for text in ("<movie><title>Test</title></movie>\nnotes","General\nUnique ID : 1","<movie><title>A & B</title></movie>\nhttps://x.test/1"):
+        for text in ("<movie><title>Test</title></movie>\nnotes","<movie><title>A & B</title></movie>\nhttps://x.test/1"):
             p.write_text(text)
             with self.assertRaises(ET.ParseError):
                 tag.validate(p)
+        p.write_text("General\nUnique ID : 1")
+        with self.assertRaisesRegex(ValueError,"notes, not details"):
+            tag.validate(p)
 
     def test_unchanged_folders_are_skipped(self):
         Image.new("RGB",(40,60)).save(self.title/"poster.jpg")

@@ -115,6 +115,7 @@ The listener handles an import straight away even while a full run is going: it 
 A show with a file that holds several episodes, or is numbered for another season, is filled like any other; only those files get no markers, and the title's row carries a note saying so.
 
 Fixing one title, always with `--target` and the exact folder:
+- A download can bring its own plain-text notes named like the video (`Video.nfo`, or a text-only `tvshow.nfo`/`movie.nfo`). Tag does not count that as details: fill and complete rename it to `Video.release.txt` beside the video (never deleted), write the real details, and say so under notes. Audit only reports it.
 - Wrong match: `./run match --target … --tmdb N` (movie) or `--tvdb N` (show) saves the right title for the folder and fills it. The choice is remembered. Files already made for the wrong title stay until replaced.
 - `./run replace --target … --kind poster|fanart|banner|logo|nfo|season-poster|episode-thumb|markers` lists that kind for the title; with `--confirm` (after the person's yes) the files go to Tag's kept copies and are made again. For poster, fanart, banner and logo, `--source /full/path/picture` installs the person's own picture instead of fetching one. A kind that is turned off cannot be made again without a `--source`.
 - `./run kept` lists the copies Tag kept of files it removed; `--restore NAME` puts a set back wherever the file is still missing; `--forget NAME --confirm` deletes a set for good, only when the person asks.

@@ -586,6 +586,8 @@ def validate(p):
         if p.stat().st_size > e.MAX_NFO_BYTES:
             raise ValueError("oversize XML")
         data = p.read_bytes()
+        if not e.nfo_is_details(p):
+            raise ValueError("holds a download's notes, not details; the next fill sets it aside and writes the details")
         try:
             root = ET.fromstring(data)
         except ET.ParseError:
@@ -616,6 +618,23 @@ def process(app,m,mode,source):
     folder,files,videos,seasons = inventory(app,m)
     before = {p:e.file_version(p) for p in files}
     row = dict(id=m["id"],path=str(folder),type=m["media_type"],issues=[],seasons=len(seasons),videos=len(videos))
+    # A download can bring its own plain-text notes named like the video. Players and Tag expect details under
+    # that name, so the notes are set aside (renamed, never deleted) and the details count as missing.
+    seen=getattr(app,"checked",None) or {}
+    for p in sorted({q for q in files if q.suffix==".nfo"}|{v.with_suffix(".nfo") for v in videos}):
+        version=before.get(p) or e.file_version(p)
+        if not version or p.is_symlink() or seen.get(str(p))==version or e.nfo_is_details(p):
+            continue
+        if mode=="audit":
+            continue
+        aside=p.with_name(p.stem+".release.txt")
+        if aside.exists():
+            row["issues"].append(p.name+" holds a download's notes, not details, and "+aside.name+" is already there")
+            continue
+        os.rename(p,aside)
+        row.setdefault("notes",[]).append(p.name+" held a download's notes, not details: kept as "+aside.name)
+        if p in before:
+            before[p]=None
     missing = [p for p in files if not before[p]]
     now = time.time()
     def attempt(fn):
@@ -635,7 +654,7 @@ def process(app,m,mode,source):
         odd={p for n,group in seasons.items() for p in group
              if re.search(r"(?i)s\d+e\d+[- ._]*(?:e|-\d)\d+",p.stem) or e.episode_numbers(p.name)[0]!=n}
         if odd:
-            row["notes"]=["%d file(s) hold several episodes or are numbered for another season: no markers for them"%len(odd)]
+            row.setdefault("notes",[]).append("%d file(s) hold several episodes or are numbered for another season: no markers for them"%len(odd))
         app.created = {}
         app.enrich = mode=="enrich" or bool(getattr(app,"top_up_now",False))
         if mode=="install-logo":
