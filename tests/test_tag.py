@@ -311,6 +311,48 @@ class Fixture(unittest.TestCase):
             self.assertNotIn("thumbs",tag.main())
             run.assert_not_called()
 
+    def test_complete_does_markers_last(self):
+        video=self.season/"Example S01E01.mkv"
+        video.write_bytes(b"fixture")
+        os.utime(video,(1,1))
+        roots={"movie":str(self.movies),"tv":str(self.tv)}
+        order=[]
+        def fake(app,m,step,source):
+            order.append((step,m["media_type"]))
+            return {"id":m["id"],"path":str(app.item_root(m)/m["folder"]),"type":m["media_type"],"issues":[step+" note"],"seasons":0,"videos":1,
+                    "missing":[],"created":[step+".file"],"seconds":1.0}
+        with patch.object(tag,"process",side_effect=fake):
+            report=tag.execute(roots,"complete",between=lambda report:order.append(("thumbs",None)))
+        self.assertEqual([x[0] for x in order],["fill","fill","thumbs","markers","markers"],order)
+        self.assertEqual(len(report["titles"]),2)
+        self.assertEqual(report["titles"][0]["created"],["fill.file","markers.file"])
+        self.assertEqual(report["titles"][0]["issues"],["fill note","markers note"])
+        self.assertEqual(report["summary"]["created"],4)
+        order.clear()
+        with patch.object(tag,"process",side_effect=fake):
+            tag.execute(roots,"fill",between=lambda report:order.append(("thumbs",None)))
+        self.assertEqual([x[0] for x in order],["fill","fill","thumbs"])
+
+    def test_stop_request_ends_before_next_title(self):
+        video=self.season/"Example S01E01.mkv"
+        video.write_bytes(b"fixture")
+        os.utime(video,(1,1))
+        roots={"movie":str(self.movies),"tv":str(self.tv)}
+        tag.execute(roots,"audit")
+        kept=json.loads(next(tag.STATE.glob("*/checked.json")).read_text())
+        calls=[]
+        def fake(app,m,step,source):
+            calls.append(m["folder"])
+            (tag.STATE/"stop-request").write_text("now")
+            return {"id":m["id"],"path":str(app.item_root(m)/m["folder"]),"type":m["media_type"],"issues":[],"seasons":0,"videos":1,
+                    "missing":["x"],"created":[],"seconds":0.0}
+        with patch.object(tag,"process",side_effect=fake):
+            report=tag.execute(roots,"audit",full=True)
+        self.assertEqual(len(calls),1)
+        self.assertIn("stopped",report)
+        self.assertEqual(json.loads(next(tag.STATE.glob("*/checked.json")).read_text()),kept)
+        (tag.STATE/"stop-request").unlink()
+
     def test_audit_remembers_checked_files(self):
         Image.new("RGB",(40,60)).save(self.title/"poster.jpg")
         (self.title/"movie.nfo").write_text("<movie><title>Test</title></movie>")

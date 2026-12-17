@@ -69,10 +69,12 @@ Terminal to paste its location):
 - "Run tag fill on those folders." Adds missing details, artwork and logos.
 - "Run tag markers on my TV folder." Adds intro and credit markers. This reads every episode,
   so a large library takes hours the first time.
-- "Run tag complete." Fill and markers together.
+- "Run tag complete." Fill and markers together: details and artwork for everything first,
+  then the markers.
 - "Save those folders and make complete my default." After that, just "run tag" does it.
 - "Make thumbnails for the videos in /Volumes/Media/Home Videos, and remember that folder."
 - "How is tag doing?" Works while a long run is going, without interrupting it.
+- "Stop tag." The run finishes the title it is on, then stops cleanly.
 
 Good to know:
 
@@ -103,7 +105,8 @@ your folders.
 ## How it works (for the curious)
 
 - `run` is the launcher. `./run doctor` checks tools and keys, `./run settings` shows saved
-  choices, `./run progress` reports on a run in progress, and the actions are `audit`, `fill`,
+  choices, `./run progress` reports on a run in progress, `./run stop` ends one cleanly after its current
+  title, and the actions are `audit`, `fill`,
   `logos`, `markers`, `complete`, `enrich` and `thumbs`:
 
       ./run audit --movies "/absolute/Movies" --tv "/absolute/TV Shows"

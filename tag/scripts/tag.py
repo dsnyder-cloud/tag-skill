@@ -639,7 +639,22 @@ def thumbs(folders,workers=4):
     return report
 
 
-def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=2,full=False):
+def stop_requested():
+    return (STATE/"stop-request").exists()
+
+
+def merge_rows(first,second):
+    """One row for a title handled in two passes (details and artwork, then markers)."""
+    row={**first,**second}
+    row["created"]=first["created"]+second["created"]
+    row["issues"]=first["issues"]+[x for x in second["issues"] if x not in first["issues"]]
+    row["seconds"]=round(first.get("seconds",0)+second.get("seconds",0),2)
+    if not (first.get("unchanged") and second.get("unchanged")):
+        row.pop("unchanged",None)
+    return row
+
+
+def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=2,full=False,between=None):
     check_roots(roots)
     if target is not None and (not target.strip() or not Path(target).is_absolute()):
         raise ValueError("Use an exact absolute title path")
@@ -682,32 +697,49 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
             report["issues"].append(app.scan_error)
         items=[m for m in app._all() if m.get("active") and (target is None or target == str(app.item_root(m)/m["folder"]))
                and not (app.library_errors.get(str(app.item_root(m))) and mode!="audit")]
-        progress.write(force=True,stage="working",total=len(items))
-        for m in items:
-            progress.write(force=True,current=m["folder"])
-            try:
-                place=str(app.item_root(m)/m["folder"])
-                record=app.folder_cache["new"].get(place) or {}
-                row=record.get("row") if place in app.folder_cache["hits"] else None
-                reuse=row and (row["checked"] if mode=="audit" else mode in ("fill","logos","markers","complete") and not row["missing"] and not row["issues"])
-                if reuse:
-                    app.seen_files.update(Path(x) for x in record.get("files",[]))
-                    row={**{k:v for k,v in row.items() if k!="checked"},"created":[],"seconds":0.0,"unchanged":True}
-                else:
-                    row=process(app,m,mode,source)
-                    if record and mode in ("audit","fill","logos","markers","complete") and not row["created"] and "detection" not in row:
-                        record["row"]={**{k:row[k] for k in ("id","path","type","issues","seasons","videos","missing")},"checked":mode=="audit"}
-                        record["files"]=[str(x) for x in app.last_files]
-                    elif record:
-                        record.pop("row",None)
-                report["titles"].append(row)
-                progress.title(row)
-            except Exception as err:
-                progress.data["done"]+=1
-                progress.data["issues"]+=1
-                report["issues"].append([m["folder"],str(err) if isinstance(err,(OSError,e.TagError,ValueError)) else type(err).__name__])
+        # complete runs in two passes: details and artwork for every title first, markers (the slow part) last.
+        passes=("fill","markers") if mode=="complete" else (mode,)
+        rows={}
+        for number,step in enumerate(passes):
+            label={"fill":"details and artwork","markers":"markers"}.get(step,"working") if len(passes)>1 else "working"
+            progress.data["done"]=0
+            progress.write(force=True,stage=label,total=len(items))
+            for m in items:
+                if stop_requested():
+                    report["stopped"]="Stopped on request before "+m["folder"]
+                    break
+                progress.write(force=True,current=m["folder"])
+                try:
+                    place=str(app.item_root(m)/m["folder"])
+                    record=app.folder_cache["new"].get(place) or {}
+                    row=record.get("row") if place in app.folder_cache["hits"] else None
+                    waiting=[name for name in row["missing"] if not (step=="fill" and name.endswith(".edl"))] if row else []  # markers are not fill's work
+                    reuse=row and (row["checked"] if step=="audit" else step in ("fill","logos","markers") and not waiting and not row["issues"])
+                    if reuse:
+                        app.seen_files.update(Path(x) for x in record.get("files",[]))
+                        row={**{k:v for k,v in row.items() if k!="checked"},"created":[],"seconds":0.0,"unchanged":True}
+                    else:
+                        row=process(app,m,step,source)
+                        if record and step in ("audit","fill","logos","markers") and not row["created"] and "detection" not in row:
+                            record["row"]={**{k:row[k] for k in ("id","path","type","issues","seasons","videos","missing")},"checked":step=="audit"}
+                            record["files"]=[str(x) for x in app.last_files]
+                        elif record:
+                            record.pop("row",None)
+                    rows[place]=merge_rows(rows[place],row) if place in rows else row
+                    progress.title(row)
+                except Exception as err:
+                    progress.data["done"]+=1
+                    progress.data["issues"]+=1
+                    report["issues"].append([m["folder"],str(err) if isinstance(err,(OSError,e.TagError,ValueError)) else type(err).__name__])
+            if "stopped" in report:
+                break
+            if between and number==0 and len(passes)>1:
+                between(report)
+        if between and len(passes)==1 and "stopped" not in report:
+            between(report)
+        report["titles"]=list(rows.values())
         app.pool.shutdown()
-        if target is None:  # entries for sidecars that are gone leave with a full run
+        if target is None and "stopped" not in report:  # entries for sidecars that are gone leave with a full run
             seen={str(p) for p in app.seen_files}
             app.checked={k:v for k,v in app.checked.items() if k in seen}
         for path,data in ((checked_path,app.checked),(folders,app.folder_cache["new"])):
@@ -727,7 +759,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
@@ -743,8 +775,8 @@ def main():
         parser.error("--fast requires an explicit complete or markers action")
     roots={k:v for k,v in (("movie",args.movies),("tv",args.tv)) if v is not None}
     config=json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
-    if args.mode=="progress":
-        parser.error("progress takes no options")
+    if args.mode in ("progress","stop"):
+        parser.error(args.mode+" takes no options")
     if args.mode=="doctor":
         s=services()
         return {"visual_reader":visual.reader(),"tools":{t:shutil.which(t) for t in TOOLS},"keys_available":{k:bool(s.key(k)) for k in e.KEY_NAMES},
@@ -792,10 +824,11 @@ def main():
             parser.error("install-logo needs --target and an absolute --source PNG up to 20 MiB")
     elif args.source:
         parser.error("Use --source only with install-logo")
-    result=execute(roots,mode,args.target,args.source,fast=args.fast,workers=args.workers,full=args.full)
-    if args.mode is None and config.get("thumb_folders"):  # a bare run does everything saved: the libraries, then the thumbnails
-        result["thumbs"]=saved_thumbs(config["thumb_folders"])
-    return result
+    between=None
+    if args.mode is None and config.get("thumb_folders"):
+        # A bare run does everything saved. Thumbnails come after details and artwork and before the slow markers.
+        between=lambda report: report.__setitem__("thumbs",saved_thumbs(config["thumb_folders"]))
+    return execute(roots,mode,args.target,args.source,fast=args.fast,workers=args.workers,full=args.full,between=between)
 
 
 def saved_thumbs(folders):
@@ -819,6 +852,10 @@ if __name__=="__main__":
             result["thumbs"]=progress_report("-thumbs")
         print(json.dumps(result,ensure_ascii=False,indent=2))
         sys.exit(0)
+    if sys.argv[1:]==["stop"]:  # asks a run to end cleanly before its next title
+        (STATE/"stop-request").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
+        print(json.dumps({"stop":"requested","note":"The run ends after the title it is working on"},indent=2))
+        sys.exit(0)
     if sys.argv[1:] in (["settings"],["doctor"]):  # read-only, so they answer during a run too
         print(json.dumps(main(),ensure_ascii=False,indent=2))
         sys.exit(0)
@@ -826,6 +863,8 @@ if __name__=="__main__":
         # Thumbnails for extra folders touch nothing a library run uses, so they have their own lock.
         with (STATE/("lock-thumbs" if sys.argv[1:2]==["thumbs"] else "lock")).open("a") as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            if sys.argv[1:2]!=["thumbs"]:
+                (STATE/"stop-request").unlink(missing_ok=True)  # an old request must not end a new run
             result=main()
             print(json.dumps(result,ensure_ascii=False,indent=2))
             if result.get("summary",{}).get("issues"):

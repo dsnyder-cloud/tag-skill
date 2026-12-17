@@ -30,7 +30,7 @@ This is a pointer. The skill is installed in "$here".
 
 1. Read and follow "$here/tag/SKILL.md". Where it says ./run or \$tag, that means the launcher "$here/run".
 2. Arguments after the skill's name go to the launcher unchanged. With no arguments, run the launcher with no arguments: it uses the saved action and folders. If it answers setup_required, ask which movie and/or TV folders to use and which action to save; never guess them.
-3. If the person asks how a run is going, run the launcher's progress command and answer in plain words. It never stops or disturbs a run.
+3. If the person asks how a run is going, run the launcher's progress command and answer in plain words. It never stops or disturbs a run. To end a run early, use the launcher's stop command: the run finishes the title it is on and stops cleanly.
 4. If doctor shows a key as not available, explain that the free provider keys go in "$here/keys" (see README.md) and never ask for a key in chat.
 STUB
   added="$added $app/skills/tag"

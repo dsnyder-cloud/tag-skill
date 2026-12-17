@@ -12,6 +12,7 @@ This is a discovery stub. The installation lives on the external drive and is sh
    - /tag audit | fill | complete | markers | logos | enrich: that action. --fast is passed through for complete and markers only when Dave says it.
    - /tag progress, or Dave asking how Tag is doing: run the launcher's progress command and answer in plain words. It never stops or disturbs a run.
    - /tag thumbs: hidden 16:9 thumbnails for videos in extra folders Dave names (launcher: thumbs --folder "/absolute/folder", repeated; --save only when he asks to remember them). See "Thumbnails for other video folders" in the shared SKILL.md.
+   - /tag stop: ask a run to end cleanly after the title it is on (launcher: stop).
    - /tag settings: show the saved profile. /tag doctor: dependency and credential check (never print keys).
 4. Missing clear logos after fill, complete or logos: follow "Logo completion" in the shared SKILL.md. Dave's choice (2026-12-15): create them with the Runway connector (generate the title-only logo from the local poster/banner reference, then its background removal for real transparency), check spelling, edges and transparency, and install with the launcher's install-logo. If Runway is not connected, list the outstanding logos in the answer so Codex can generate them later.
 5. The Synology Tag application (projects/tag, the container on the NAS) and Codex's registration (~/.codex/skills/tag) are separate: do not modify, disable or uninstall either.
