@@ -1162,6 +1162,21 @@ def details_due(m,now):
     return bool(m.get("has_nfo")) and (m.get("details_seen")!=m.get("fingerprint") or m.get("details_next",0)<=now)
 
 
+def details_done(roots):
+    """Count every title's existing NFOs as looked at now, so the top-up waits for a change or the weekly re-check."""
+    check_roots(roots)
+    key=hashlib.sha256(json.dumps(roots,sort_keys=True).encode()).hexdigest()[:20]
+    now,count=time.time(),0
+    with contextlib.closing(Library(root=roots.get("movie",STATE/key/"disabled"),tv_root=roots.get("tv",False),
+                                   data_dir=STATE/key,auto_fetch=False,services=services())) as app:
+        for m in app._all():
+            if m.get("active") and m.get("has_nfo"):
+                m.update(details_seen=m.get("fingerprint"),details_next=now+app.DETAILS_RECHECK+60,details_checked=now)
+                app._save(m)
+                count+=1
+    return count
+
+
 def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=2,full=False,between=None,skip=None,auto=None,match=None,art_name=None):
     check_roots(roots)
     if target is not None and (not target.strip() or not Path(target).is_absolute()):
@@ -1316,6 +1331,7 @@ def main():
     parser.add_argument("--tidy",choices=("on","off"),help="With auto: the listener tidies a title before filling it")
     parser.add_argument("--top-up",choices=("on","off"),help="With auto: ordinary runs also add missing details to NFOs that already exist")
     parser.add_argument("--adopt-markers",choices=("on","off"),help="With auto: treat .edl files in Tag's own form as Tag's, so they can be updated")
+    parser.add_argument("--details-done",action="store_true",help="With auto: count every title's existing NFOs as topped up now")
     parser.add_argument("--full-run-hours",type=int,help="With auto: the listener starts a full run this often; 0 for never")
     parser.add_argument("--done",action="store_true",help="With setup: the first-run questions have all been asked")
     parser.add_argument("--kind",action="append",choices=tuple(REMOVE_KINDS),help="With remove: what to remove. Repeat for more")
@@ -1342,13 +1358,14 @@ def main():
             auto["full_run_hours"]=args.full_run_hours
         if auto!=(config.get("auto") or {}):
             save_config({**config,"auto":auto})
-        return {"auto":{"tidy":bool(auto.get("tidy")),"top_up":bool(auto.get("top_up")),"adopt_markers":bool(auto.get("adopt_markers")),
+        marked=details_done(config["roots"]) if args.details_done and config.get("roots") else None
+        return {**({"details_counted_as_done":marked} if marked is not None else {}),"auto":{"tidy":bool(auto.get("tidy")),"top_up":bool(auto.get("top_up")),"adopt_markers":bool(auto.get("adopt_markers")),
                         "full_run_hours":auto.get("full_run_hours") or 0},
                 "meaning":{"tidy":"the listener tidies a title's left-behind files before filling it after an import",
                            "top_up":"ordinary runs also add missing details (ratings, cast, trailers) to NFOs that already exist, about weekly per title",
                            "adopt_markers":".edl files in Tag's own form that this copy did not write (the Tag app's) are treated as Tag's and updated",
                            "full_run_hours":"the listener starts a full run of the saved default action this often (0 = never)"}}
-    if args.tidy or args.top_up or args.adopt_markers or args.full_run_hours is not None:
+    if args.tidy or args.top_up or args.adopt_markers or args.details_done or args.full_run_hours is not None:
         parser.error("Those options belong to auto")
     if args.mode=="kept":
         if args.restore and args.forget:
@@ -1545,7 +1562,7 @@ if __name__=="__main__":
         (STATE/"stop-request").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
         print(json.dumps({"stop":"requested","note":"The run ends after the title it is working on"},indent=2))
         sys.exit(0)
-    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"],["health"],["library"],["news"],["request"],["auto"]) or sys.argv[1:] in (["settings"],["doctor"],["kept"]):  # they need no library lock, so they answer during a run too
+    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"],["health"],["library"],["news"],["request"]) or (sys.argv[1:2]==["auto"] and "--details-done" not in sys.argv) or sys.argv[1:] in (["settings"],["doctor"],["kept"]):  # they need no library lock, so they answer during a run too
         try:
             print(json.dumps(main(),ensure_ascii=False,indent=2))
         except (ValueError,OSError,e.TagError) as err:

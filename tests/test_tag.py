@@ -687,6 +687,19 @@ class Fixture(unittest.TestCase):
             app.adopt_edl=False
             self.assertIsNone(app.intro_work(video,time.time()))
 
+    def test_details_counted_as_done(self):
+        (self.title/"movie.nfo").write_text("<movie><title>Test</title></movie>")
+        roots={"movie":str(self.movies)}
+        tag.execute(roots,"audit")
+        def items():
+            key=tag.hashlib.sha256(json.dumps(roots,sort_keys=True).encode()).hexdigest()[:20]
+            with tag.contextlib.closing(tag.Library(root=self.movies,tv_root=False,data_dir=tag.STATE/key,auto_fetch=False)) as app:
+                return [m for m in app._all() if m.get("active")]
+        self.assertTrue(tag.details_due(items()[0],time.time()))
+        self.assertEqual(tag.details_done(roots),1)
+        self.assertFalse(tag.details_due(items()[0],time.time()))
+        self.assertTrue(tag.details_due(items()[0],time.time()+8*86400))
+
     def test_kept_copies_replace_and_auto(self):
         from PIL import Image as Picture
         poster=self.title/"poster.jpg"

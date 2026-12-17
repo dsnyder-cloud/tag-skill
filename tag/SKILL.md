@@ -85,7 +85,7 @@ Setting it up, only when the person asks for it:
 
 `./run auto` shows four switches, all off until the person turns them on, and saves the ones given:
 - `--full-run-hours N`: the listener starts a full run of the saved default action every N hours (24 is usual, 0 is never). This is the second look for things that were not available on the day a title arrived, and it picks up folders that did not come through Sonarr or Radarr. It needs the listener to be running.
-- `--top-up on`: ordinary fill and complete runs also add missing details (ratings, cast, trailers, IDs) to NFO files that already exist, add-only, when a title has changed or about once a week. Without it only `enrich` does that. The first run after turning it on looks at every title, so it takes much longer than usual.
+- `--top-up on`: ordinary fill and complete runs also add missing details (ratings, cast, trailers, IDs) to NFO files that already exist, add-only, when a title has changed or about once a week. Without it only `enrich` does that. The first run after turning it on looks at every title, so it takes much longer than usual. If the person says the existing NFOs are already complete (for example another tool just did it), `./run auto --details-done` counts every title as looked at now, so the top-up waits for a change or the weekly re-check.
 - `--adopt-markers on`: for people who used the Tag app. An .edl in exactly Tag's form that this copy has no record of writing is treated as Tag's own: one holding only one line is detected again so it gets both intro and credits, and it may be rewritten. Leave it off if another program writes .edl files in the library.
 - `--tidy on`: the listener tidies a title's left-behind files before filling it after an import.
 
