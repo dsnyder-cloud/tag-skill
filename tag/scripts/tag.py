@@ -639,6 +639,136 @@ def thumbs(folders,workers=4):
     return report
 
 
+REMOVE_KINDS = {
+    "banner": "banner.jpg and season banners",
+    "fanart": "fanart.jpg (backgrounds)",
+    "poster": "poster.jpg",
+    "season-poster": "season posters",
+    "logo": "clearlogo.png",
+    "episode-thumb": "episode pictures (<video>-thumb.jpg)",
+    "nfo": "movie.nfo, tvshow.nfo and episode .nfo files",
+    "markers": "intro and credit markers (<video>.edl)",
+    "video-thumb": "hidden thumbnails in the extra video folders (.<video>.jpg)",
+}
+
+
+def remove_matches(folder,kinds,level):
+    """Names in one folder that belong to the chosen kinds. level: movie, show or season.
+    Only Tag's own file names are matched; other pictures and documents are never touched."""
+    try:
+        entries=[x for x in os.scandir(folder) if x.is_file(follow_symlinks=False)]
+    except OSError:
+        return []
+    stems={Path(x.name).stem.casefold() for x in entries if not x.name.startswith(".") and Path(x.name).suffix.lower() in e.VIDEO_EXTENSIONS}
+    out=[]
+    for x in entries:
+        name=x.name
+        low=name.casefold()
+        if name.startswith("."):
+            continue
+        kind=None
+        if level in ("movie","show"):
+            kind={"fanart.jpg":"fanart","poster.jpg":"poster","clearlogo.png":"logo"}.get(low)
+            if low in ("movie.nfo","tvshow.nfo"):
+                kind="nfo"
+        if level=="show":
+            if low=="banner.jpg" or re.fullmatch(r"season(?:\d{1,4}|-specials)-banner\.jpg",low):
+                kind="banner"
+            elif re.fullmatch(r"season(?:\d{1,4}|-specials)-poster\.jpg",low):
+                kind="season-poster"
+        if kind is None:
+            if low.endswith("-thumb.jpg") and low[:-len("-thumb.jpg")] in stems:
+                kind="episode-thumb"
+            elif low.endswith(".nfo") and low[:-4] in stems:
+                kind="nfo"
+            elif low.endswith(".edl") and low[:-4] in stems:
+                kind="markers"
+        if kind in kinds:
+            out.append((kind,name,x.stat(follow_symlinks=False).st_size))
+    return out
+
+
+def remove(roots,kinds,folders=(),target=None,confirm=False):
+    """List (default) or delete Tag's sidecar files of the chosen kinds. Videos are never touched."""
+    unknown=set(kinds)-set(REMOVE_KINDS)
+    if not kinds or unknown:
+        raise ValueError("Choose kinds from: "+", ".join(REMOVE_KINDS))
+    library_kinds=set(kinds)-{"video-thumb"}
+    found=[]  # (root, folder, kind, name, size)
+    hidden=lambda name: name.startswith((".","#","@"))
+    if library_kinds:
+        check_roots(roots)
+        for media,root in roots.items():
+            root=Path(root)
+            for title in sorted((x for x in root.iterdir() if x.is_dir() and not x.is_symlink() and not hidden(x.name)),key=lambda x:x.name.casefold()):
+                if target is not None and str(title)!=target:
+                    continue
+                places=[(title,"movie" if media=="movie" else "show")]
+                if media=="tv":
+                    places+=[(x,"season") for x in sorted(title.iterdir()) if x.is_dir() and not x.is_symlink() and not hidden(x.name)]
+                for folder,level in places:
+                    found+=[(root,folder,*match) for match in remove_matches(folder,library_kinds,level)]
+    if "video-thumb" in kinds:
+        for root in thumb_folders(folders):
+            stack=[root]
+            while stack:
+                folder=stack.pop()
+                try:
+                    entries=list(os.scandir(folder))
+                except OSError:
+                    continue
+                names={x.name for x in entries}
+                for x in entries:
+                    if x.is_dir(follow_symlinks=False):
+                        if not hidden(x.name):
+                            stack.append(Path(x.path))
+                    elif x.name.startswith(".") and x.name.endswith(".jpg") and x.name[1:-4] in names \
+                            and Path(x.name[1:-4]).suffix.lower() in e.VIDEO_EXTENSIONS and x.is_file(follow_symlinks=False):
+                        found.append((root,folder,"video-thumb",x.name,x.stat(follow_symlinks=False).st_size))
+    report={"action":"remove","confirmed":bool(confirm),
+            "kinds":{k:{"what":REMOVE_KINDS[k],"files":0,"megabytes":0.0} for k in kinds},"failed":[]}
+    for root,folder,kind,name,size in found:
+        report["kinds"][kind]["files"]+=1
+        report["kinds"][kind]["megabytes"]+=size/1048576
+    for row in report["kinds"].values():
+        row["megabytes"]=round(row["megabytes"],1)
+    report["examples"]=[str(folder/name) for root,folder,kind,name,size in found[:12]]
+    report["found"]=len(found)
+    removed=0
+    if confirm and found:
+        log=STATE/("removed-"+time.strftime("%Y%m%dT%H%M%S")+".log")
+        progress=Progress("remove",{"kinds":list(kinds)},target)
+        progress.write(force=True,stage="removing",total=len(found))
+        with log.open("a") as lines:
+            for root,folder,kind,name,size in found:
+                if stop_requested():
+                    report["stopped"]="Stopped on request"
+                    break
+                try:
+                    directory_fd=e.open_movie_directory(root,folder)
+                    try:
+                        info=os.stat(name,dir_fd=directory_fd,follow_symlinks=False)
+                        import stat as stat_module
+                        if not stat_module.S_ISREG(info.st_mode):
+                            raise ValueError("Not a regular file")
+                        os.unlink(name,dir_fd=directory_fd)
+                    finally:
+                        os.close(directory_fd)
+                    removed+=1
+                    lines.write(str(folder/name)+"\n")
+                except (OSError,ValueError,e.TagError) as err:
+                    report["failed"].append([str(folder/name),str(err)])
+                progress.data["done"]+=1
+                progress.write()
+        progress.write(force=True,stage="finished")
+        report["removed_list"]=str(log)
+    report["removed"]=removed
+    if not confirm:
+        report["note"]="Nothing was removed. This is the list only; run again with --confirm to delete these files. Deleted files cannot be brought back by Tag."
+    report["summary"]={"found":len(found),"removed":removed,"issues":len(report["failed"])}
+    return report
+
+
 def stop_requested():
     return (STATE/"stop-request").exists()
 
@@ -759,7 +889,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
@@ -767,6 +897,8 @@ def main():
     parser.add_argument("--source",type=Path)
     parser.add_argument("--folder",action="append",help="With thumbs: an extra video folder. Repeat for more")
     parser.add_argument("--save",action="store_true",help="With thumbs: remember the given folders")
+    parser.add_argument("--kind",action="append",choices=tuple(REMOVE_KINDS),help="With remove: what to remove. Repeat for more")
+    parser.add_argument("--confirm",action="store_true",help="With remove: really delete. Without it the files are only listed")
     parser.add_argument("--fast",action="store_true",help="Fingerprint the first 240 and last 150 seconds instead of 600 each")
     parser.add_argument("--full",action="store_true",help="Open every title folder again, including unchanged ones")
     parser.add_argument("--workers",type=int,choices=(1,2),default=2,help="Parallel fingerprint readers")
@@ -796,6 +928,17 @@ def main():
             temp.write_text(json.dumps(config,indent=2)+"\n")
             temp.replace(CONFIG)
         return thumbs(folders)
+    if args.mode=="remove":
+        if args.save or args.source or args.default or args.fast or not args.kind:
+            parser.error("remove needs --kind (repeatable) and takes --movies, --tv, --target, --folder and --confirm")
+        kinds=list(dict.fromkeys(args.kind))
+        library=roots or config.get("roots") or {}
+        folders=args.folder or config.get("thumb_folders") or []
+        if (set(kinds)-{"video-thumb"} and not library) or ("video-thumb" in kinds and not folders):
+            return {"setup_required":True,"paths":"Folders to remove from: --movies/--tv, or --folder for video-thumb"}
+        return remove(library,kinds,folders,args.target,args.confirm)
+    if args.kind or args.confirm:
+        parser.error("--kind and --confirm belong to remove")
     if args.folder or args.save:
         parser.error("--folder and --save belong to thumbs")
     if args.mode=="settings":

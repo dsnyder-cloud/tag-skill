@@ -353,6 +353,48 @@ class Fixture(unittest.TestCase):
         self.assertEqual(json.loads(next(tag.STATE.glob("*/checked.json")).read_text()),kept)
         (tag.STATE/"stop-request").unlink()
 
+    def test_remove_lists_first_and_only_takes_tags_files(self):
+        show=self.season.parent
+        video=self.season/"Example S01E01.mkv"
+        video.write_bytes(b"video")
+        movie_video=next(p for p in self.title.iterdir() if p.suffix==".mkv")
+        ours={"banner":[show/"banner.jpg",show/"season01-banner.jpg",show/"season-specials-banner.jpg"],
+              "fanart":[show/"fanart.jpg",self.title/"fanart.jpg"],
+              "nfo":[show/"tvshow.nfo",self.title/"movie.nfo",video.with_suffix(".nfo")],
+              "episode-thumb":[self.season/"Example S01E01-thumb.jpg"],
+              "markers":[video.with_suffix(".edl")]}
+        others=[show/"poster.jpg",show/"season01-poster.jpg",show/"clearlogo.png",show/"holiday.jpg",show/"notes.nfo",
+                self.season/"banner.jpg",self.season/"other-thumb.jpg",self.title/"banner.jpg",show/".banner.jpg"]
+        for path in [x for group in ours.values() for x in group]+others:
+            path.write_bytes(b"x"*10)
+        roots={"movie":str(self.movies),"tv":str(self.tv)}
+        every=sorted(p for root in (self.movies,self.tv) for p in Path(root).rglob("*") if p.is_file())
+        listed=tag.remove(roots,["banner","fanart"])
+        self.assertEqual((listed["found"],listed["removed"],listed["confirmed"]),(5,0,False),listed)
+        self.assertEqual(listed["kinds"]["banner"]["files"],3)
+        self.assertEqual(sorted(p for root in (self.movies,self.tv) for p in Path(root).rglob("*") if p.is_file()),every)
+        done=tag.remove(roots,["banner","fanart"],confirm=True)
+        self.assertEqual((done["removed"],done["failed"]),(5,[]),done)
+        self.assertEqual(sorted(Path(done["removed_list"]).read_text().split("\n")[:-1]),sorted(str(p) for p in ours["banner"]+ours["fanart"]))
+        gone=set(ours["banner"]+ours["fanart"])
+        self.assertEqual(sorted(p for root in (self.movies,self.tv) for p in Path(root).rglob("*") if p.is_file()),[p for p in every if p not in gone])
+        only=tag.remove(roots,["nfo","episode-thumb","markers"],target=str(show),confirm=True)
+        self.assertEqual(only["removed"],4,only)
+        self.assertTrue((self.title/"movie.nfo").exists())
+        for path in others+[video,movie_video]:
+            self.assertTrue(path.exists(),path)
+        with self.assertRaises(ValueError):
+            tag.remove(roots,["videos"])
+
+    def test_remove_video_thumbs(self):
+        clips=Path(self.movies).parent/"clips"
+        clips.mkdir()
+        for name in ("a.mp4",".a.mp4.jpg",".b.mp4.jpg",".notes.jpg","cover.jpg"):
+            (clips/name).write_bytes(b"x")
+        report=tag.remove({},["video-thumb"],folders=[str(clips)],confirm=True)
+        self.assertEqual(report["removed"],1,report)
+        self.assertEqual(sorted(p.name for p in clips.iterdir()),[".b.mp4.jpg",".notes.jpg","a.mp4","cover.jpg"])
+
     def test_audit_remembers_checked_files(self):
         Image.new("RGB",(40,60)).save(self.title/"poster.jpg")
         (self.title/"movie.nfo").write_text("<movie><title>Test</title></movie>")
