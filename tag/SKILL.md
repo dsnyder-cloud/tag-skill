@@ -102,7 +102,7 @@ Without any setting the listener also, every hour: points Tag's own webhook in S
 
 ## Imports during a full run
 
-The listener handles an import straight away even while a full run is going: it runs `complete --target <title> --priority`, which works beside the full run on that one title (one priority run at a time). `./run progress` shows it under `priority`. `--priority` goes only with fill, complete, markers or tidy and a `--target`; with no full run going it behaves like an ordinary run. A run for one title never re-reads the other titles' folders.
+The listener handles an import straight away even while a full run is going: it runs `complete --target <title> --priority`, which works beside the full run on that one title (one priority run at a time). `./run progress` shows it under `priority`. `--priority` goes only with fill, complete, markers, tidy, match or replace and a `--target` (so a wrong match or a picture can be fixed while a full run is going); with no full run going it behaves like an ordinary run. A run for one title never re-reads the other titles' folders.
 
 ## Running by itself, and fixing things by hand
 

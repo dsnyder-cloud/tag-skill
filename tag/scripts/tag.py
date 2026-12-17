@@ -1476,8 +1476,8 @@ def main():
     parser.add_argument("--full",action="store_true",help="Open every title folder again, including unchanged ones")
     parser.add_argument("--workers",type=int,choices=(1,2),default=2,help="Parallel fingerprint readers")
     args=parser.parse_args()
-    if args.priority and (not args.target or args.mode not in ("fill","complete","markers","tidy")):
-        parser.error("--priority goes with fill, complete, markers or tidy and a --target")
+    if args.priority and (not args.target or args.mode not in ("fill","complete","markers","tidy","match","replace")):
+        parser.error("--priority goes with fill, complete, markers, tidy, match or replace and a --target")
     if args.fast and args.mode not in ("complete","markers"):
         parser.error("--fast requires an explicit complete or markers action")
     roots={k:v for k,v in (("movie",args.movies),("tv",args.tv)) if v is not None}
