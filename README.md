@@ -56,8 +56,12 @@ self-hosted app with a web page. You don't need the app to use the skill.
    ending). In TextEdit choose Format › Make Plain Text before saving. The keys stay on your
    Mac; don't paste them into a chat.
 
-5. **Start a new chat** in your AI assistant and say "run tag doctor". It should report the
-   tools as found and the three keys as available.
+5. **Start a new chat** in your AI assistant and say "set up tag". The first time, it asks you
+   a few questions and saves your answers: where your movies and TV shows are, what a plain
+   "run tag" should do, which kinds of file you want (everything is on unless you say
+   otherwise), whether you have other video folders that should get thumbnails, and whether
+   you use Sonarr or Radarr. It also checks that the tools and your three keys are found.
+   Say "go through the tag settings again" whenever you want to change them.
 
 ## Use it
 
@@ -90,6 +94,23 @@ Good to know:
   ones are outstanding.
 - **Don't scan a folder that is still downloading.** Files less than a minute old are left for
   the next run.
+
+## Sonarr and Radarr (optional)
+
+If you use Sonarr or Radarr, Tag can connect to them. It only reads from them:
+
+- It uses the database ID they already hold for each title, so a folder is matched exactly
+  instead of by its name.
+- It can run by itself when something new is imported. A small listener on your Mac waits for
+  Sonarr and Radarr to say a file arrived, then runs Tag on just that movie or show. If your
+  Mac was off or asleep, it asks them what it missed and catches up.
+
+Tell your assistant "connect tag to Sonarr and Radarr" and it walks you through it: the two
+addresses, an API key from each (saved in the `keys` folder as `sonarr_api_key` and
+`radarr_api_key`), `./listener-mac.sh install` to keep the listener running, and a Webhook
+connection in each app's Settings › Connect. `./listener-mac.sh remove` takes the listener
+away again. Anyone on your home network who knows the webhook address can ask Tag to look at a
+folder in your library, and nothing more; the address contains a long random secret.
 
 ## Other AI assistants
 

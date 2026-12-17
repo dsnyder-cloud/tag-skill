@@ -419,6 +419,87 @@ class Fixture(unittest.TestCase):
         self.assertEqual(report["removed"],1,report)
         self.assertEqual(sorted(p.name for p in clips.iterdir()),[".b.mp4.jpg",".notes.jpg","a.mp4","cover.jpg"])
 
+    def test_listener_queues_runs_and_catches_up(self):
+        import listen
+        roots={"movie":str(self.movies),"tv":str(self.tv)}
+        self.assertEqual(listen.hook_folder(roots,{"eventType":"Download","series":{"path":"/data/media/TV Shows/Example"}}),str(self.tv/"Example"))
+        self.assertEqual(listen.hook_folder(roots,{"eventType":"Download","movie":{"folderPath":"D:\\Films\\Test (2000)"}}),str(self.title))
+        for message in ({"eventType":"Test","series":{"path":"/x/Example"}},{"eventType":"Download","series":{"path":"/x/.."}},
+                        {"eventType":"Download","movie":{"folderPath":""}},[],{"eventType":"Download"}):
+            self.assertIsNone(listen.hook_folder(roots,message))
+        now=[1000.0]
+        ran,answers,imported=[],[],[]
+        def run(folder):
+            ran.append(folder)
+            return answers.pop(0) if answers else ("done","1 files made")
+        worker=listen.Listener(tag.STATE,lambda:roots,run,lambda since:list(imported),clock=lambda:now[0])
+        self.assertIsNone(worker.step())           # first look: nothing from history
+        worker.add(str(self.title))
+        worker.add(str(self.title))
+        self.assertIsNone(worker.step())           # still settling
+        now[0]+=listen.SETTLE+1
+        answers.append(("later","busy"))
+        self.assertEqual(worker.step(),(str(self.title),"later"))
+        self.assertIsNone(worker.step())
+        self.assertEqual(listen.status(tag.STATE)["waiting"],"busy")
+        now[0]+=listen.RETRY+1
+        self.assertEqual(worker.step(),(str(self.title),"done"))
+        self.assertEqual((ran,worker.data["queue"]),([str(self.title)]*2,{}))
+        imported+=[("movie","/data/media/Movies/Test (2000)",now[0]-5000),("tv","/data/media/TV Shows/Example",now[0]-10)]
+        now[0]+=listen.CATCH_UP+1                  # the hourly look finds the show; the movie was already handled
+        worker.step()
+        self.assertEqual(list(worker.data["queue"]),[str(self.tv/"Example")])
+        again=listen.Listener(tag.STATE,lambda:roots,run,lambda since:[],clock=lambda:now[0])
+        self.assertEqual(list(again.data["queue"]),[str(self.tv/"Example")])   # the queue survives a restart
+
+    def test_listener_webhook_needs_the_token(self):
+        import listen,threading,urllib.request,urllib.error,http.server
+        secret=listen.token(None,tag.STATE)
+        self.assertEqual(secret,listen.token(None,tag.STATE))
+        self.assertEqual(oct((tag.STATE/"webhook_token").stat().st_mode)[-3:],"600")
+        worker=listen.Listener(tag.STATE,lambda:self.roots,lambda folder:("done",""),lambda since:[])
+        server=http.server.ThreadingHTTPServer(("127.0.0.1",0),worker.handler(secret))
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        def post(path,body):
+            request=urllib.request.Request("http://127.0.0.1:%d%s"%(server.server_address[1],path),data=json.dumps(body).encode(),method="POST")
+            try:
+                with urllib.request.urlopen(request,timeout=5) as answer:
+                    return answer.status,json.loads(answer.read())
+            except urllib.error.HTTPError as err:
+                return err.code,None
+        message={"eventType":"Download","movie":{"folderPath":"/movies/Test (2000)"}}
+        self.assertEqual(post("/tag/wrong",message)[0],404)
+        self.assertEqual(worker.data["queue"],{})
+        self.assertEqual(post("/tag/"+secret,{"eventType":"Test"}),(200,{"ok":True,"queued":False}))
+        self.assertEqual(post("/tag/"+secret,message),(200,{"ok":True,"queued":True}))
+        self.assertEqual(list(worker.data["queue"]),[str(self.title)])
+
+    def test_managers_and_setup(self):
+        first=self.cli("setup")
+        self.assertEqual((first["first_run"],first["interviewed"]),(True,False))
+        self.assertIn("folders",first["still_to_ask"])
+        self.cli("configure","--movies",str(self.movies),"--default","audit")
+        keys=self.root/"keys"
+        keys.mkdir()
+        (keys/"sonarr_api_key").write_text("abc\n")
+        with patch.dict(os.environ,{"TAG_KEYS_DIR":str(keys)}):
+            self.assertEqual(tag.managers(),{})
+            report=self.cli("managers","--sonarr","http://127.0.0.1:9/","--radarr","http://127.0.0.1:9")["managers"]
+            self.assertEqual(tag.managers(),{"sonarr":("http://127.0.0.1:9","abc")})
+            self.assertEqual((report["sonarr"]["connected"],report["radarr"]["key_found"]),(False,False))
+            self.assertEqual(tag.services().sonarr_key,"abc")
+            self.cli("managers","--radarr","off")
+            rows=[{"eventType":"downloadFolderImported","date":"2026-12-17T03:27:06Z","series":{"path":"/tv/Example"}},
+                  {"eventType":"grabbed","date":"2026-12-17T03:27:06Z","series":{"path":"/tv/Other"}}]
+            with patch.object(tag,"manager_get",return_value=rows) as asked:
+                self.assertEqual(tag.manager_imports(0),[("tv","/tv/Example",1797478026.0)])
+                self.assertIn("date=1970-01-01T00%3A00%3A00Z",asked.call_args[0][1])
+        self.cli("configure","--movies",str(self.movies),"--default","audit")
+        self.assertEqual(json.loads(tag.CONFIG.read_text())["managers"],{"sonarr":"http://127.0.0.1:9"})
+        self.assertEqual(self.cli("setup","--done")["still_to_ask"],[])
+
     def test_audit_remembers_checked_files(self):
         Image.new("RGB",(40,60)).save(self.title/"poster.jpg")
         (self.title/"movie.nfo").write_text("<movie><title>Test</title></movie>")

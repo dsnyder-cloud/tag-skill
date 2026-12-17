@@ -1,7 +1,8 @@
-"""One-shot Tag command. No daemon, network listener or preselected media path."""
+"""Tag command. One-shot, with no preselected media path; the only long-running part is the optional `listen` action."""
 import argparse
 import concurrent.futures
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import io
@@ -13,10 +14,13 @@ import shutil
 import sys
 import subprocess
 import time
+import urllib.parse
+import urllib.request
 from xml.etree import ElementTree as ET
 
 from PIL import Image
 import engine as e
+import listen
 import visual
 
 BASE = Path(__file__).resolve().parents[2]
@@ -42,12 +46,109 @@ def check_roots(roots):
         seen.append(p)
 
 
+MANAGERS = {"sonarr": ("tv", "series", "includeSeries"), "radarr": ("movie", "movie", "includeMovie")}
+
+
+def saved():
+    try:
+        return json.loads(CONFIG.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def managers():
+    """{name: (address, key)} for Sonarr and Radarr when the person connected them. Tag only ever reads from them."""
+    keys = os.environ.get("TAG_KEYS_DIR")
+    out = {}
+    for name in MANAGERS:
+        url = str((saved().get("managers") or {}).get(name) or "").rstrip("/")
+        key = e.read_secret(str(Path(keys) / (name + "_api_key"))) if keys and url else ""
+        if url and key:
+            out[name] = (url, key)
+    return out
+
+
+def manager_get(name, path):
+    url, key = managers()[name]
+    request = urllib.request.Request(url + path, headers={"X-Api-Key": key, "Accept": "application/json"}, method="GET")
+    with urllib.request.urlopen(request, timeout=30) as answer:
+        return json.loads(answer.read(64 * 1024 * 1024))
+
+
+def manager_imports(since):
+    """[(tv or movie, the manager's title folder, time)] for files imported since the given time."""
+    stamp = datetime.datetime.fromtimestamp(since, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out = []
+    for name in managers():
+        kind, field, include = MANAGERS[name]
+        query = urllib.parse.urlencode({"date": stamp, "eventType": "downloadFolderImported", include: "true"})
+        for row in manager_get(name, "/api/v3/history/since?" + query):
+            path = (row.get(field) or {}).get("path") if isinstance(row, dict) else None
+            if path and row.get("eventType") == "downloadFolderImported":
+                try:
+                    at = datetime.datetime.fromisoformat(str(row.get("date")).replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    at = time.time()
+                out.append((kind, path, at))
+    return out
+
+
+def managers_report():
+    config = saved().get("managers") or {}
+    keys = os.environ.get("TAG_KEYS_DIR") or ""
+    connected = managers()
+    out = {}
+    for name in MANAGERS:
+        row = out[name] = {"address": config.get(name) or None, "key_file": str(Path(keys) / (name + "_api_key")) if keys else None,
+                           "key_found": name in connected or bool(keys and e.read_secret(str(Path(keys) / (name + "_api_key"))))}
+        if name in connected:
+            try:
+                row["version"] = manager_get(name, "/api/v3/system/status").get("version")
+                row["folders"] = [x.get("path") for x in manager_get(name, "/api/v3/rootfolder")]
+                row["titles"] = len(manager_get(name, "/api/v3/" + MANAGERS[name][1]))
+                row["connected"] = True
+            except (OSError, ValueError, AttributeError) as err:
+                row["connected"] = False
+                row["problem"] = str(err)[:160]
+        else:
+            row["connected"] = False
+    return out
+
+
+def setup_report():
+    """What the first-run interview has and has not settled. Read-only."""
+    config = saved()
+    keys = os.environ.get("TAG_KEYS_DIR") or ""
+    s = services()
+    done = bool(config.get("interviewed"))
+    topics = {"folders": bool(config.get("roots")), "default_action": bool(config.get("default")), "kinds": "skip" in config,
+              "thumbnail_folders": "thumb_folders" in config, "sonarr_radarr": "managers" in config,
+              "keys": all(bool(s.key(k)) for k in e.KEY_NAMES)}
+    return {"first_run": not config, "interviewed": done,
+            "still_to_ask": [] if done else [name for name, settled in topics.items() if not settled],
+            "saved": {"folders": config.get("roots") or {}, "default_action": config.get("default"),
+                      "kinds_off": config.get("skip") or [], "thumbnail_folders": config.get("thumb_folders") or [],
+                      "sonarr_radarr": config.get("managers") or {}},
+            "keys_folder": keys, "keys_found": {**{k: bool(s.key(k)) for k in e.KEY_NAMES},
+                                                **{name: bool(keys and e.read_secret(str(Path(keys) / (name + "_api_key")))) for name in MANAGERS}},
+            "tools": {t: bool(shutil.which(t)) for t in TOOLS}, "listener": listen.status(STATE)}
+
+
+def save_config(config):
+    temp = CONFIG.with_suffix(".new")
+    temp.write_text(json.dumps(config, indent=2) + "\n")
+    temp.replace(CONFIG)
+
+
 def services():
     s = e.Services()
     keys = os.environ.get("TAG_KEYS_DIR")
     if keys:
         for name in e.KEY_NAMES:
             s.key_files[name] = s.key_files[name] or str(Path(keys) / (name + "_api_key"))
+    for name, (url, key) in managers().items():  # they already know each title's database ID
+        setattr(s, name + "_url", url)
+        setattr(s, name + "_key", key)
     return s
 
 
@@ -906,7 +1007,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
@@ -916,6 +1017,10 @@ def main():
     parser.add_argument("--save",action="store_true",help="With thumbs: remember the given folders")
     parser.add_argument("--off",action="append",choices=tuple(FILL_KINDS),help="With kinds: stop making this kind. Repeat for more")
     parser.add_argument("--on",action="append",choices=tuple(FILL_KINDS),help="With kinds: make this kind again. Repeat for more")
+    parser.add_argument("--sonarr",help="With managers: Sonarr's address, such as http://192.168.1.10:8989, or off")
+    parser.add_argument("--radarr",help="With managers: Radarr's address, or off")
+    parser.add_argument("--port",type=int,default=listen.PORT,help="With listen: the port to listen on")
+    parser.add_argument("--done",action="store_true",help="With setup: the first-run questions have all been asked")
     parser.add_argument("--kind",action="append",choices=tuple(REMOVE_KINDS),help="With remove: what to remove. Repeat for more")
     parser.add_argument("--confirm",action="store_true",help="With remove: really delete. Without it the files are only listed")
     parser.add_argument("--fast",action="store_true",help="Fingerprint the first 240 and last 150 seconds instead of 600 each")
@@ -928,6 +1033,32 @@ def main():
     config=json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
     if args.mode in ("progress","stop"):
         parser.error(args.mode+" takes no options")
+    if args.mode in ("managers","listen","setup"):
+        if roots or args.target or args.source or args.default or args.fast or args.folder or args.save or args.kind or args.confirm or args.off or args.on:
+            parser.error(args.mode+" does not take those options")
+        if args.mode=="setup":
+            if args.done:
+                save_config({**config,"interviewed":True})
+            return setup_report()
+        if args.mode=="managers":
+            if args.sonarr or args.radarr:
+                chosen=dict(config.get("managers") or {})
+                for name,value in (("sonarr",args.sonarr),("radarr",args.radarr)):
+                    if value and value.lower()=="off":
+                        chosen.pop(name,None)
+                    elif value:
+                        if not re.fullmatch(r"https?://[^/\s?#]+(?:/[^\s?#]*)?",value):
+                            parser.error("An address looks like http://192.168.1.10:8989")
+                        chosen[name]=value.rstrip("/")
+                save_config({**config,"managers":chosen})
+            return {"managers":managers_report(),"listener":listen.status(STATE),
+                    "note":"Tag only reads from Sonarr and Radarr. Each key goes in its key_file, one line, never in chat."}
+        if not config.get("roots"):
+            return {"setup_required":True,"paths":"Movie and/or TV parent folders"}
+        listen.serve(STATE,lambda:saved().get("roots") or {},BASE/"run",manager_imports,os.environ.get("TAG_KEYS_DIR"),args.port)
+        return {"listener":"stopped"}
+    if args.sonarr or args.radarr or args.done:
+        parser.error("--sonarr and --radarr belong to managers, --done to setup")
     if args.mode=="doctor":
         s=services()
         return {"visual_reader":visual.reader(),"tools":{t:shutil.which(t) for t in TOOLS},"keys_available":{k:bool(s.key(k)) for k in e.KEY_NAMES},
@@ -974,12 +1105,12 @@ def main():
     if args.folder or args.save:
         parser.error("--folder and --save belong to thumbs")
     if args.mode=="settings":
-        return config or {"setup_required":True}
+        return config or {"setup_required":True,"first_run":"Ask the first-run questions in SKILL.md (./run setup lists them)"}
     if args.mode=="configure":
         if not roots or not args.default or args.target or args.source:
             parser.error("Supply all desired roots and --default together")
         check_roots(roots)
-        config={**{k:v for k,v in config.items() if k in ("thumb_folders","skip")},"roots":roots,"default":args.default}
+        config={**{k:v for k,v in config.items() if k in ("thumb_folders","skip","managers","interviewed")},"roots":roots,"default":args.default}
         temp=CONFIG.with_suffix(".new")
         temp.write_text(json.dumps(config,indent=2)+"\n")
         temp.replace(CONFIG)
@@ -993,7 +1124,8 @@ def main():
         parser.error("Invalid default action")
     roots=roots or config.get("roots")
     if not roots or not mode:
-        return {"setup_required":True,"choose_default":MODES,"paths":"Movies and/or TV parent folders"}
+        return {"setup_required":True,"choose_default":MODES,"paths":"Movies and/or TV parent folders",
+                "first_run":"Ask the first-run questions in SKILL.md (./run setup lists them)"}
     if mode=="install-logo":
         if not args.target or not args.source or not args.source.is_absolute() or args.source.stat().st_size>e.MAX_IMAGE_BYTES:
             parser.error("install-logo needs --target and an absolute --source PNG up to 20 MiB")
@@ -1025,14 +1157,19 @@ if __name__=="__main__":
         result=progress_report()
         if progress_paths("-thumbs")[0].exists():
             result["thumbs"]=progress_report("-thumbs")
+        if (STATE/"listen.json").exists():
+            result["listener"]=listen.status(STATE)
         print(json.dumps(result,ensure_ascii=False,indent=2))
         sys.exit(0)
     if sys.argv[1:]==["stop"]:  # asks a run to end cleanly before its next title
         (STATE/"stop-request").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
         print(json.dumps({"stop":"requested","note":"The run ends after the title it is working on"},indent=2))
         sys.exit(0)
-    if sys.argv[1:] in (["settings"],["doctor"]):  # read-only, so they answer during a run too
-        print(json.dumps(main(),ensure_ascii=False,indent=2))
+    if sys.argv[1:2] in (["managers"],["listen"],["setup"]) or sys.argv[1:] in (["settings"],["doctor"]):  # they need no library lock, so they answer during a run too
+        try:
+            print(json.dumps(main(),ensure_ascii=False,indent=2))
+        except (ValueError,OSError,e.TagError) as err:
+            sys.exit("The listener is already running or its port is taken" if sys.argv[1:2]==["listen"] else str(err))
         sys.exit(0)
     try:
         # Thumbnails for extra folders touch nothing a library run uses, so they have their own lock.

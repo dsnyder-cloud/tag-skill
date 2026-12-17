@@ -7,6 +7,20 @@ description: Maintain movie and television library metadata, artwork, clear logo
 
 Run the repository's `./run` launcher from the directory above this skill. Use absolute quoted paths, including for one-time roots. Read `./run settings` for saved choices. The launcher runs once. It never starts a server or a schedule.
 
+## First run: ask, don't guess
+
+Run `./run setup` when the skill is used for the first time, when any command answers setup_required, or when the person asks to go through the settings again. It changes nothing: it shows what is saved, which keys are found and, in still_to_ask, the topics not settled yet. While interviewed is false, interview the person before any action. Ask one topic at a time in plain words (use the client's question card if it has one), give the usual choice first, and never fill in an answer from examples, earlier chats, another application or what the folders look like. Save each answer as soon as it is given.
+
+1. Folders. Which folder holds the movie folders, and which holds the TV show folders (either or both)? Full paths; a network drive must be connected.
+2. Default action. What a bare `$tag` should do. Suggest complete (details, artwork, logos, then markers) and mention audit, which only looks. Save 1 and 2 with `./run configure --movies … --tv … --default …`.
+3. What to fill. Name the kinds (details/NFO, posters, backgrounds, banners, season posters, clear logos, episode pictures, intro and credit markers). Everything is on unless they turn something off: `./run kinds --off …`.
+4. Keys. Tag needs the person's own free keys from The Movie Database, TheTVDB and fanart.tv (links in README.md). Each key is saved by the person as one line in a plain text file in keys_folder: tmdb_api_key, tvdb_api_key, fanart_api_key. Never ask for a key in the chat; if one is pasted anyway, write it to its file and do not repeat it. Check keys_found, and say what will not work without a missing key.
+5. Other video folders. Do they have folders of other videos (home videos, clips) that should get small thumbnails? `./run thumbs --folder … --save` saves them and starts making the thumbnails straight away, so say so first.
+6. Sonarr and Radarr. Do they use either? If yes, ask each address (such as http://192.168.1.10:8989), save with `./run managers --sonarr … --radarr …`, and have them put each API key (Settings › General in Sonarr or Radarr) in sonarr_api_key and radarr_api_key in keys_folder. `./run managers` shows whether each one answers. Then ask whether Tag should run by itself when they import something (see "Sonarr, Radarr and the listener").
+7. Read the answers back, run `./run setup --done`, and offer an audit as the first run: it shows what would be added without changing anything.
+
+If the person wants to skip a topic, leave it at its default and move on; `./run setup --done` records that everything was asked.
+
 ## Invocation
 
 - For bare `$tag`, execute `./run` with no arguments. Honor the saved action and only the saved roots. If setup_required, ask which movie and/or TV parent folders to use and which default to save. Explain the modes below. Never infer roots or enable writes from examples, screenshots, an older application or a previous test.
@@ -42,6 +56,17 @@ Start long runs in the background. `./run progress` can be asked at any time and
 ## Choosing what Tag fills
 
 Everything is on by default. `./run kinds` shows each kind and whether Tag fills it: nfo, poster, fanart, banner (with season banners), season-poster, logo, episode-thumb and markers. When the user says not to fill a kind from now on, save it with `./run kinds --off banner --off poster`; `--on` turns a kind back on. Change only the kinds the user named. A kind that is off is not made and not reported as missing, in every action, and files of that kind already in the library stay where they are (use remove if the user also wants them gone). The first run after a change opens every folder again.
+
+## Sonarr, Radarr and the listener
+
+Connecting is optional. `./run managers` shows the saved addresses, whether each key file is found and whether each one answers; `--sonarr <address>` and `--radarr <address>` save an address and `off` forgets it. Tag only reads from them: each title's database ID (so a folder is matched exactly instead of by its name) and the list of recent imports. It never changes anything in Sonarr or Radarr.
+
+`./run listen` is the one part of Tag that keeps running. It waits for Sonarr and Radarr to say a file was imported, waits a minute and a half for the file to settle, and runs `complete` on that one title. Imports that arrive while another run is going, or while the media drive is away, wait in a queue that survives a restart. Once an hour, on start and after the computer wakes, it asks Sonarr and Radarr what was imported since it last looked, so nothing is missed while it was off. A missing clear logo that has to be generated still waits for the next ordinary run with an assistant.
+
+Setting it up, only when the person asks for it:
+1. On a Mac, `./listener-mac.sh install` starts the listener at login and keeps it running (`remove` takes it away, `status` shows it). macOS may ask once whether Python may read the external or network drive; the person answers that themselves.
+2. In Sonarr and in Radarr: Settings › Connect › add Webhook, with On File Import and On File Upgrade ticked, method POST, and the address `http://<this computer's address>:8793/tag/<the line in webhook_token in keys_folder>`. The token is a secret: do not show it in the chat. Add the connection for the person only with their clear OK, since it changes a setting in their Sonarr and Radarr; the Test button there should succeed.
+3. `./run progress` and `./run managers` show the listener: running or not, what it is working on, what is waiting and why, and its last few lines.
 
 ## Removing a kind of file
 
