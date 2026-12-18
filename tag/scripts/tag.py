@@ -476,7 +476,8 @@ class Library(e.App):
         return self.prefer_imdb(super().show_details(*a,**kw))
 
     def season_videos(self,*args):
-        return [p for p in super().season_videos(*args) if usable(p)]
+        later=getattr(self,"unsettled",())   # episodes still being copied in: left for the next run
+        return [p for p in super().season_videos(*args) if usable(p) and p not in later]
 
     def auto_art(self, movie_id, kind, season=None, episode=None):
         """Banners carry lettering. Providers also file sister shows and alternate titles, so read them first."""
@@ -615,9 +616,20 @@ def validate(p):
 
 def process(app,m,mode,source):
     began=time.monotonic()
+    now = time.time()
+    app.unsettled=set()
     folder,files,videos,seasons = inventory(app,m)
+    # An episode that is empty or was written in the last minute is still being copied in. The rest of the show
+    # is ready: work on it now and leave only the new arrival for the next run.
+    fresh=set() if mode=="audit" else {p for p in videos if not (st:=p.stat()).st_size or now-st.st_mtime<60}
+    if fresh and len(fresh)<len(videos) and m["media_type"]=="tv":
+        app.unsettled=fresh
+        folder,files,videos,seasons = inventory(app,m)
     before = {p:e.file_version(p) for p in files}
     row = dict(id=m["id"],path=str(folder),type=m["media_type"],issues=[],seasons=len(seasons),videos=len(videos))
+    if app.unsettled:
+        row["unsettled"]=len(fresh)
+        row.setdefault("notes",[]).append("%d episode(s) still arriving: left for the next run"%len(fresh))
     # A download can bring its own plain-text notes named like the video. Players and Tag expect details under
     # that name, so the notes are set aside (renamed, never deleted) and the details count as missing.
     seen=getattr(app,"checked",None) or {}
@@ -636,7 +648,6 @@ def process(app,m,mode,source):
         if p in before:
             before[p]=None
     missing = [p for p in files if not before[p]]
-    now = time.time()
     def attempt(fn):
         try:
             return fn()
@@ -644,7 +655,7 @@ def process(app,m,mode,source):
             row["issues"].append(str(err))
     if not videos:
         row["issues"].append("No recognized videos")
-    elif mode!="audit" and any(not p.stat().st_size or now-p.stat().st_mtime<60 for p in videos):
+    elif fresh and not app.unsettled:
         row["issues"].append("Empty or recently modified video, retry after it settles")
     elif mode!="audit" and any(p.is_symlink() for p in files):
         row["issues"].append("Review symlinked sidecars")
@@ -1386,7 +1397,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
                     record=app.folder_cache["new"].get(place) or {}
                     row=record.get("row") if place in app.folder_cache["hits"] else None
                     waiting=[name for name in row["missing"] if not (step=="fill" and name.endswith(".edl"))] if row else []  # markers are not fill's work
-                    reuse=row and (row["checked"] if step=="audit" else step in ("fill","logos","markers") and not waiting and not row["issues"])
+                    reuse=row and (row["checked"] if step=="audit" else step in ("fill","logos","markers") and not waiting and not row["issues"] and not row.get("unsettled"))
                     # Existing NFOs are topped up (ratings, cast, trailers that arrived later) when the title is due, about weekly.
                     app.top_up_now=top_up and step=="fill" and match is None and details_due(m,time.time())
                     if match is not None:

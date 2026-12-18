@@ -19,6 +19,8 @@ TRIES = 12
 PORT = 8793
 FULL = "(full run)"   # the queue entry for a regular run of everything
 MARKERS = "(markers) "   # queue entries for a show's skip markers, made after its details so other imports never wait for them
+STILL = "still arriving"   # in a result: some episodes were being copied in and are left for the next turn
+NEW = "the video is still new"
 AWAY = "the folder is not there (is the media share connected?)"
 ALERT_GAP = 6 * 3600   # the same problem is reported at most this often
 
@@ -169,7 +171,11 @@ class Listener:
     def add(self, folder, delay=SETTLE, tries=0, why="import"):
         with self.lock:
             entry = self.data["queue"].get(folder) or {"tries": tries}
-            entry["due"] = self.clock() + delay
+            due = self.clock() + delay
+            # More episodes of a show that is already waiting do not push its turn back: what has settled is worked on,
+            # and Tag leaves an episode that is still being copied for the next turn.
+            waiting = folder in self.data["queue"] and self.data.get("working") != folder
+            entry["due"] = min(due, entry["due"]) if waiting else due
             entry["tries"] = max(entry.get("tries", 0), tries)
             self.data["queue"][folder] = entry
             if not tries:
@@ -242,16 +248,18 @@ class Listener:
                         self.data["queue"][waiting[0]]["due"] = now + RETRY
                 return None
             folder = ready[0][1]
-            if self.marking and folder != FULL:   # a new import goes first; the markers carry on afterwards
-                self.later.stop()
-                self.data["queue"][self.marking] = {"due": now, "tries": 0}
-                self.note("markers paused for an import: " + self.marking[len(MARKERS):])
-                self.marking = None
+            if self.marking == MARKERS + folder:   # the same show: its new episodes get their details first
+                self.pause_markers(now)
             entry = self.data["queue"][folder]
             self.data["working"] = folder
             self.save()
         began = self.clock()
         outcome, detail = self.run(folder)   # ("done" | "later" | "failed", text)
+        if outcome == "later" and detail == "busy" and self.marking and folder != FULL:
+            # Markers for another show carry on beside an import, unless a full run is going too: then the import goes first.
+            with self.lock:
+                self.pause_markers(self.clock())
+            outcome, detail = self.run(folder)
         if outcome == "later" and detail == AWAY:
             if self.mend():
                 outcome, detail = self.run(folder)
@@ -267,7 +275,8 @@ class Listener:
             again = current is not None and current["due"] > began   # another import arrived meanwhile
             if outcome == "later" and entry.get("tries", 0) < TRIES:
                 if not again:
-                    self.data["queue"][folder] = {"due": self.clock() + RETRY, "tries": entry.get("tries", 0) + (0 if detail == "busy" else 1)}
+                    wait = SETTLE if detail == NEW else RETRY   # a video that is still being copied is ready soon
+                    self.data["queue"][folder] = {"due": self.clock() + wait, "tries": entry.get("tries", 0) + (0 if detail == "busy" else 1)}
                 self.data["waiting"] = detail
             else:
                 if not again:
@@ -279,10 +288,18 @@ class Listener:
             if (outcome == "done" and self.later and folder != FULL and show and folder.startswith(show.rstrip("/") + "/")
                     and "markers" not in (self.settings().get("skip") or ())):
                 self.data["queue"][MARKERS + folder] = {"due": self.clock(), "tries": 0}
+            if outcome == "done" and STILL in detail and folder not in self.data["queue"]:
+                self.data["queue"][folder] = {"due": self.clock() + SETTLE, "tries": 0}   # back for the episodes that were still being copied
             self.save()
         if outcome != "done" and folder not in self.data["queue"]:
             self.alert("import " + folder, "could not handle an import\n%s\n%s" % (folder, detail or "no reason given"))
         return folder, outcome
+
+    def pause_markers(self, now):
+        self.later.stop()
+        self.data["queue"][self.marking] = {"due": now, "tries": 0}
+        self.note("markers paused for an import: " + self.marking[len(MARKERS):])
+        self.marking = None
 
     def marked(self, outcome, detail):
         """A background markers run ended."""
@@ -397,12 +414,13 @@ def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None
             return "later", "busy"
         rows = report.get("titles") or []
         if not everything and any("retry after it settles" in issue for row in rows for issue in row.get("issues", [])):
-            return "later", "the video is still new"
+            return "later", NEW
         made = sum(len(row.get("created") or []) for row in rows)
         issues = [issue for row in rows for issue in row.get("issues", [])]
         if not everything and any("Tag will retry later" in issue for issue in issues):   # a service was away: this import is not finished
             return "later", issues[0][:140]
-        return "done", "%d files made" % made + ("; " + issues[0][:100] if issues else "")
+        arriving = sum(row.get("unsettled") or 0 for row in rows)
+        return "done", "%d files made" % made + ("; %d episode(s) %s" % (arriving, STILL) if arriving else "") + ("; " + issues[0][:100] if issues else "")
     return run
 
 

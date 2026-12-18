@@ -291,9 +291,8 @@ class Fixture(unittest.TestCase):
         self.assertEqual(events,[("start",shows[0])])
         worker.add(shows[1],delay=0)                                                 # an import arrives while markers are made
         self.assertEqual(worker.step(),(shows[1],"done"))
-        self.assertEqual((events[-1],ran[-1]),(("stop",),shows[1]))
-        self.assertIsNone(worker.step())                                             # markers carry on, one show at a time
-        self.assertEqual(events[-1],("start",shows[0]))
+        self.assertEqual((events[-1],ran[-1]),(("start",shows[0]),shows[1]))         # another show: the markers carry on
+        self.assertIsNone(worker.step())
         later.result=("done","3 files made")
         worker.step()
         self.assertEqual((events[-1],list(worker.data["queue"])),(("start",shows[1]),[listen.MARKERS+shows[1]]))
@@ -699,6 +698,61 @@ class Fixture(unittest.TestCase):
             more.request(tag,tvdb=9,confirm=True)
             self.assertEqual((posted[2][1],posted[2][2]["addOptions"]["monitor"]),("/api/v3/series","all"))
             self.assertEqual(len(posted),3)
+
+    def test_settled_episodes_do_not_wait_for_arriving_ones(self):
+        old=time.time()-600
+        ready,arriving=self.season/"Example S01E01.mkv",self.season/"Example S01E02.mkv"
+        for video in (ready,arriving):
+            video.write_bytes(b"fixture")
+        os.utime(ready,(old,old))
+        with tag.contextlib.closing(tag.Library(root=self.movies,tv_root=self.tv,data_dir=tag.STATE,auto_fetch=False)) as app, \
+             patch.object(tag.Library,"resolve",return_value=(1,"test")),patch.object(tag.Library,"fill",return_value=([],[],[])) as fill, \
+             patch.object(tag,"logo"):
+            app.scan()
+            m=[x for x in app._all() if x.get("media_type")=="tv"][0]
+            row=tag.process(app,m,"fill",None)
+            self.assertTrue(fill.called)                                   # the settled episode is worked on now
+            self.assertEqual((row["unsettled"],row["issues"]),(1,[]))
+            self.assertIn("Season 1/Example S01E01.nfo",row["missing"])
+            self.assertFalse(any("S01E02" in name for name in row["missing"]))
+            os.utime(ready,None)                                           # nothing has settled: wait as before
+            row=tag.process(app,m,"fill",None)
+            self.assertTrue(any("retry after it settles" in issue for issue in row["issues"]))
+
+    def test_listener_keeps_a_busy_show_moving(self):
+        import listen
+        now=[1000.0]
+        ran,events=[],[]
+        class Later:
+            def start(self,folder): events.append(("start",folder))
+            def poll(self): return None
+            def stop(self): events.append(("stop",))
+        answers={}
+        show,other=str(self.tv/"Example"),str(self.tv/"Other")
+        (self.tv/"Other").mkdir()
+        def run(folder):
+            ran.append(folder)
+            return answers.get(folder,("done","2 files made"))
+        worker=listen.Listener(tag.STATE,lambda:self.roots,run,lambda since:[],clock=lambda:now[0],later=Later())
+        worker.step()
+        worker.add(show)
+        now[0]+=60
+        worker.add(show)                                                   # another episode: the show's turn is not pushed back
+        now[0]+=listen.SETTLE-59
+        answers[show]=("done","2 files made; 1 episode(s) "+listen.STILL)
+        self.assertEqual(worker.step(),(show,"done"))
+        self.assertEqual(worker.data["queue"][show]["due"],now[0]+listen.SETTLE)   # back for the episode still being copied
+        answers.pop(show)
+        now[0]+=listen.SETTLE+1
+        worker.step()
+        self.assertIsNone(worker.step())
+        self.assertEqual(events,[("start",show)])
+        worker.add(other,delay=0)                                          # another show's import leaves the markers running
+        self.assertEqual(worker.step(),(other,"done"))
+        self.assertEqual(events,[("start",show)])
+        worker.add(show,delay=0)                                           # the same show's import pauses them
+        worker.step()
+        self.assertEqual(events[-1],("stop",))
 
     def test_release_notes_beside_episodes_are_set_aside(self):
         old=time.time()-600
