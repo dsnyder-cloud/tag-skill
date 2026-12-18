@@ -1369,13 +1369,17 @@ class Upkeep(unittest.TestCase):
     cli=Fixture.cli
 
     """Sonarr/Radarr Activity: what is repaired by itself, what is left to judge, and the three one-item actions."""
-    def apps(self,queue,files=None,movies=None,logs=()):
-        import mend
+    def apps(self,queue,files=None,movies=None,logs=(),gone=None):
+        import mend,urllib.error
+        gone=gone or {}
         sent=[]
         movies=movies or {}
         def call(t,name,path,method="GET",body=None):
             if method!="GET":
-                sent.append((name,method,path,body)); return {}
+                sent.append((name,method,path,body))
+                if method=="DELETE" and path.split("?")[0] in gone:      # an entry the app no longer has
+                    raise urllib.error.HTTPError("http://x"+path,gone[path.split("?")[0]],"refused",None,None)
+                return {}
             if path=="/system/status": return {"version":"1","startTime":"2026-01-01T00:00:00Z"}
             if path=="/health": return []
             if path=="/config/host": return {"logLevel":"debug"}
@@ -1437,9 +1441,23 @@ class Upkeep(unittest.TestCase):
         imported=[b for n,m,p,b in sent if p=="/command" and b["name"]=="ManualImport"]
         self.assertEqual([[f["path"] for f in b["files"]] for b in imported],[["/d/film.mkv"]])    # the sample stays behind, the wrong film is not imported
         removed=[(p,b) for n,m,p,b in sent if m=="DELETE"]
-        self.assertEqual(len(removed),1)
-        self.assertIn("blocklist=false",removed[0][0])
-        self.assertEqual(removed[0][1],{"ids":[13,14]})
+        self.assertEqual([p.split("?")[0] for p,b in removed],["/queue/13","/queue/14"])      # one at a time, never in bulk
+        self.assertTrue(all("blocklist=false" in p and b is None for p,b in removed))
+
+    def test_entry_already_gone(self):
+        """One entry the app no longer has must not stop the others from being removed (the app refuses a whole bulk request)."""
+        movies={3:{"id":3,"title":"Here Already","year":2000,"hasFile":True}}
+        queue=[self.row(13,"C","Here.Already.2000.1080p",3,state="importPending"),
+               self.row(14,"D","Gone.2001.1080p",None,status="failed",state="failed",said="Download wasn't grabbed by Radarr, skipping"),
+               self.row(16,"F","Also.Gone.2002.1080p",None,status="failed",state="failed",said="Download wasn't grabbed by Radarr, skipping")]
+        mend,sent=self.apps(queue,{"C":[]},movies,gone={"/queue/13":404})
+        done=self.cli("activity","--confirm")
+        self.assertNotIn("problem",done["radarr"])
+        self.assertEqual([p.split("?")[0] for n,m,p,b in sent if m=="DELETE"],["/queue/13","/queue/14","/queue/16"])
+        self.assertIn("RefreshMonitoredDownloads",[b["name"] for n,m,p,b in sent if p=="/command"])
+        del sent[:]
+        mend,sent=self.apps(queue,{"C":[]},movies,gone={"/queue/13":500})       # any other refusal is still a problem
+        self.assertIn("problem",self.cli("activity","--confirm")["radarr"])
 
     def test_one_download_or_file(self):
         movies={2:{"id":2,"title":"Revenge","year":2017,"hasFile":False},

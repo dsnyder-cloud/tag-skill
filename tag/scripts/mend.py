@@ -7,6 +7,7 @@ import collections
 import datetime
 import json
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -26,6 +27,18 @@ def call(t, name, path, method="GET", body=None):
     with urllib.request.urlopen(request, timeout=120) as answer:
         raw = answer.read(64 * 1024 * 1024)
     return json.loads(raw) if raw.strip() else None
+
+
+def take_out(t, name, ids, blocklist=False):
+    """Remove entries from the app's Activity one at a time. Asked for several at once, the app refuses them all
+    when a single one is no longer there, so each is asked for alone and one already gone (404) counts as removed."""
+    for one in ids:
+        try:
+            call(t, name, "/queue/%s?removeFromClient=true&blocklist=%s&skipRedownload=true&changeCategory=false"
+                 % (one, "true" if blocklist else "false"), "DELETE")
+        except urllib.error.HTTPError as error:
+            if error.code != 404:
+                raise
 
 
 def norm(text, numbers=True):
@@ -157,7 +170,7 @@ def look(t, name, fix):
         elif first.get("trackedDownloadStatus") in ("warning", "error") and first.get("status") not in WAITING:
             out["needs_attention"].append({"id": download, "release": title, "state": "%s/%s" % (first.get("status"), state), "why": said[:300]})
     if fix and remove:
-        call(t, name, "/queue/bulk?removeFromClient=true&blocklist=false&skipRedownload=true&changeCategory=false", "DELETE", {"ids": remove})
+        take_out(t, name, remove)
         call(t, name, "/command", "POST", {"name": "RefreshMonitoredDownloads"})
     return out
 
@@ -192,7 +205,7 @@ def reject(t, download, confirm):
     report = {"in": name, "release": rows[0].get("title"), "matched_to": item and "%s (%s)" % (item.get("title"), item.get("year")),
               "would_do": "remove this download and its files, never take this release again, and search again for the title"}
     if confirm:
-        call(t, name, "/queue/bulk?removeFromClient=true&blocklist=true&skipRedownload=true&changeCategory=false", "DELETE", {"ids": [r["id"] for r in rows]})
+        take_out(t, name, [r["id"] for r in rows], blocklist=True)
         if ids:
             call(t, name, "/command", "POST", KINDS[name]["search"](ids))
         report["done"] = "removed, blocklisted" + (", search started" if ids else "; no title to search for")
