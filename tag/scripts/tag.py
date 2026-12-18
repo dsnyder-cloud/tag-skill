@@ -1755,6 +1755,12 @@ if __name__=="__main__":
                 result["priority"]=side   # a new import being handled beside the full run
         if (STATE/"listen.json").exists():
             result["listener"]=listen.status(STATE)
+        try:   # what the run's first step found in Sonarr and Radarr
+            found=json.loads((STATE/"activity.json").read_text())
+            result["activity"]={"checked":found.get("checked"),"repairs":found.get("repairs"),"problem":found.get("problem"),
+                                "needs_attention":[{"in":name,**row} for name in MANAGERS for row in (found.get(name) or {}).get("needs_attention") or ()]}
+        except (OSError,ValueError):
+            pass
         print(json.dumps(result,ensure_ascii=False,indent=2))
         sys.exit(0)
     if sys.argv[1:]==["stop"]:  # asks a run to end cleanly before its next title
@@ -1786,6 +1792,8 @@ if __name__=="__main__":
                     upkeep=mend.activity(sys.modules[__name__],True)
                 except Exception as err:
                     upkeep={"action":"activity","problem":str(err)[:160]}
+                # Saved at once, so progress shows it while the run is still going: a full run can take hours.
+                (STATE/"activity.json").write_text(json.dumps({"checked":time.strftime("%Y-%m-%d %H:%M:%S"),**upkeep},ensure_ascii=False))
             result=main()
             if upkeep:
                 result["activity"]=upkeep
