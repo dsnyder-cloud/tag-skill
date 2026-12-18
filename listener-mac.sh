@@ -1,10 +1,13 @@
 #!/bin/sh
 # Keeps Tag's listener running on this Mac (starts at login, restarts if it stops).
-# Usage: ./listener-mac.sh install | remove | status
+# Usage: ./listener-mac.sh install | remove | stop | start | status
+# stop pauses it until start (or install): a plain Tag run starts a listener that is set up and not running,
+# but leaves a paused one alone.
 set -eu
 base="$(cd "$(dirname "$0")" && pwd)"
 label="cloud.tag-skill.listener"
 plist="$HOME/Library/LaunchAgents/$label.plist"
+paused="$base/.state/listener-paused"
 case "${1:-status}" in
   install)
     mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
@@ -35,15 +38,30 @@ case "${1:-status}" in
 P
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$plist"
+    rm -f "$paused"
     echo "Listener installed. Check it with: ./run managers"
+    ;;
+  stop)
+    mkdir -p "$base/.state"
+    date "+%Y-%m-%d %H:%M:%S" > "$paused"
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    echo "Listener stopped and paused. Start it again with: ./listener-mac.sh start"
+    ;;
+  start)
+    [ -f "$plist" ] || { echo "The listener is not set up. Set it up with: ./listener-mac.sh install"; exit 1; }
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$plist"
+    rm -f "$paused"
+    echo "Listener started."
     ;;
   remove)
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-    rm -f "$plist"
+    rm -f "$plist" "$paused"
     echo "Listener removed."
     ;;
   status)
-    launchctl print "gui/$(id -u)/$label" 2>/dev/null | grep -E "state =|last exit code" || echo "Listener is not installed."
+    [ -f "$paused" ] && echo "Paused since $(cat "$paused"). Start it with: ./listener-mac.sh start"
+    launchctl print "gui/$(id -u)/$label" 2>/dev/null | grep -E "state =|last exit code" || { [ -f "$plist" ] && echo "Listener is set up but not running." || echo "Listener is not installed."; }
     ;;
-  *) echo "Usage: $0 install | remove | status"; exit 2 ;;
+  *) echo "Usage: $0 install | remove | stop | start | status"; exit 2 ;;
 esac

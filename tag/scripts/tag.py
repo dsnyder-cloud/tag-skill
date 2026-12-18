@@ -273,6 +273,26 @@ def setup_report():
             "tools": {t: bool(shutil.which(t)) for t in TOOLS}, "listener": listen.status(STATE)}
 
 
+LISTENER_PLIST = Path.home() / "Library" / "LaunchAgents" / "cloud.tag-skill.listener.plist"
+
+
+def wake_listener(start=None):
+    """A plain run starts a listener the person set up that is not running, unless they paused it. Returns a line to show, or None."""
+    paused = STATE / "listener-paused"
+    if sys.platform != "darwin" or not LISTENER_PLIST.exists() or listen.status(STATE).get("running"):
+        return None
+    if paused.exists():
+        return "paused by the person since %s; left alone. Start it with: ./listener-mac.sh start" % paused.read_text().strip()
+    start = start or (lambda: subprocess.run([str(BASE / "listener-mac.sh"), "start"], capture_output=True, text=True, timeout=60))
+    try:
+        done = start()
+    except (OSError, subprocess.SubprocessError) as err:
+        return "was not running and could not be started (%s). Start it with: ./listener-mac.sh start" % str(err)[:100]
+    if done.returncode:
+        return "was not running and could not be started (%s). Start it with: ./listener-mac.sh start" % (done.stderr or done.stdout).strip()[-120:]
+    return "was not running; started"
+
+
 def save_config(config):
     temp = CONFIG.with_suffix(".new")
     temp.write_text(json.dumps(config, indent=2) + "\n")
@@ -1755,6 +1775,8 @@ if __name__=="__main__":
                 result["priority"]=side   # a new import being handled beside the full run
         if (STATE/"listen.json").exists():
             result["listener"]=listen.status(STATE)
+            if (STATE/"listener-paused").exists():
+                result["listener"]["paused_since"]=(STATE/"listener-paused").read_text().strip()
         try:   # what the run's first step found in Sonarr and Radarr
             found=json.loads((STATE/"activity.json").read_text())
             result["activity"]={"checked":found.get("checked"),"repairs":found.get("repairs"),"problem":found.get("problem"),
@@ -1786,6 +1808,7 @@ if __name__=="__main__":
                 SIDE=True
             if sys.argv[1:2]!=["thumbs"] and not SIDE:
                 (STATE/"stop-request").unlink(missing_ok=True)  # an old request must not end a new run
+            woke=wake_listener() if not sys.argv[1:] else None
             upkeep=None
             if not sys.argv[1:] and (saved().get("auto") or {}).get("upkeep") and managers():  # a plain run looks after the apps first
                 try:
@@ -1797,6 +1820,8 @@ if __name__=="__main__":
             result=main()
             if upkeep:
                 result["activity"]=upkeep
+            if woke:
+                result["listener_note"]="The listener "+woke
             print(json.dumps(result,ensure_ascii=False,indent=2))
             if result.get("summary",{}).get("issues"):
                 sys.exit(1)

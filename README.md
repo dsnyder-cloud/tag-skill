@@ -203,7 +203,9 @@ Tell your assistant "connect tag to Sonarr and Radarr" and it walks you through 
 addresses, an API key from each (saved in the `keys` folder as `sonarr_api_key`,
 `radarr_api_key` and `sabnzbd_api_key`), and, if you want the listener,
 `./listener-mac.sh install` and a Webhook connection in each app's Settings › Connect.
-`./listener-mac.sh remove` takes the listener away again. Anyone on your home network who knows
+`./listener-mac.sh remove` takes the listener away again; `stop` pauses it and `start` resumes
+it. If the listener is set up but isn't running, an ordinary Tag run starts it, unless you
+paused it yourself. Anyone on your home network who knows
 the webhook address can ask Tag to look at a folder in your library, and nothing more; the
 address contains a long random secret.
 

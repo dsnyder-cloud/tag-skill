@@ -1404,5 +1404,27 @@ class Upkeep(unittest.TestCase):
         self.assertEqual(len([x for x in told if "need a look" in x]),1)       # one alert for one set of problems
         self.assertTrue(any("upkeep: 2 repair" in line for line in listener.data["log"]))
 
+class ListenerStart(unittest.TestCase):
+    setUp=Fixture.setUp
+
+    def test_plain_run_starts_a_set_up_listener_unless_paused(self):
+        calls=[]
+        ok=lambda:calls.append(1) or types.SimpleNamespace(returncode=0,stdout="",stderr="")
+        plist=self.root/"listener.plist"
+        with patch.object(tag,"LISTENER_PLIST",plist),patch.object(sys,"platform","darwin"):
+            self.assertIsNone(tag.wake_listener(ok))                    # never set up: nothing starts
+            plist.write_text("x")
+            with patch.object(tag.listen,"status",return_value={"running":True}):
+                self.assertIsNone(tag.wake_listener(ok))                # already running
+            with patch.object(tag.listen,"status",return_value={"running":False}):
+                (tag.STATE/"listener-paused").write_text("2026-01-01 10:00:00")
+                self.assertIn("paused",tag.wake_listener(ok))           # paused on purpose: left alone
+                self.assertEqual(calls,[])
+                (tag.STATE/"listener-paused").unlink()
+                self.assertEqual(tag.wake_listener(ok),"was not running; started")
+                self.assertEqual(calls,[1])
+                bad=lambda:types.SimpleNamespace(returncode=1,stdout="",stderr="Bad request")
+                self.assertIn("could not be started (Bad request)",tag.wake_listener(bad))
+
 if __name__=="__main__":
     unittest.main()
