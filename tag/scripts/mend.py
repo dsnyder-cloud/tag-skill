@@ -43,6 +43,12 @@ def name_matches(name, release, title):
         inside = " " + norm(release, False) + " "
         return any(norm(x, False) and " " + norm(x, False) + " " in inside for x in names)
     wanted = {norm(x) for x in names if x}
+    # Releases often leave a subtitle off ("Jason Goes to Hell" for "Jason Goes to Hell: The Final Friday").
+    # Two words or more, and the year must still agree, so "Alien" never stands for "Alien: Covenant".
+    for x in names:
+        head = re.split(r":| - ", x)[0]
+        if head != x and len(norm(head).split()) >= 2:
+            wanted.add(norm(head))
     for year in re.finditer(r"[. _(\[]+((?:19|20)\d{2})(?=[. _)\]]|$)", release):  # any year may be the release year
         if abs(int(year.group(1)) - int(title.get("year") or 0)) <= 1 and norm(release[:year.start()]) in wanted:
             return True
