@@ -24,6 +24,13 @@ alone. Some examples:
 
 The first time you use it, the assistant asks which parts you want and sets up only those.
 
+**Trailers, if you want them.** Say "download trailers too" and Tag saves each movie's and
+show's trailer beside it as `trailer.mp4`, from the link already in its details. It is off
+unless you ask, takes about 30 to 60 MB a title, and fetches a few dozen per run so a big
+library fills in over some days. The link stays in the details file, so a player can fall back
+to it. Run `./trailer-tools-mac.sh` once to add the downloader (and again if trailers stop
+arriving: it updates it).
+
 Once in a while a title has no background picture on any of the three sites. Some players hide
 a title without one, so Tag then saves a plain background that says "No fanart available" in
 its top right corner ([example](docs/no-fanart-example.jpg)), tells you which titles got one,

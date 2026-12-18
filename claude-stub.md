@@ -1,6 +1,6 @@
 ---
 name: tag
-description: Run Dave's standalone Tag media library skill for movie and TV metadata, artwork, clear logos and intro or credit markers. Use for /tag (audit, fill, complete, markers, logos, enrich, thumbs, kinds, remove, managers, upcoming, downloads, health, tidy, library, news, request, match, replace, kept, undo, auto, activity, setup, progress, stop, settings, doctor) and explicit Tag media library requests. Excludes Git tags and editing or deploying the Synology Tag application.
+description: Run Dave's standalone Tag media library skill for movie and TV metadata, artwork, clear logos and intro or credit markers. Use for /tag (audit, fill, complete, markers, logos, enrich, thumbs, kinds, remove, managers, upcoming, downloads, health, tidy, library, news, request, match, replace, kept, undo, auto, activity, trailers, setup, progress, stop, settings, doctor) and explicit Tag media library requests. Excludes Git tags and editing or deploying the Synology Tag application.
 ---
 
 This is a discovery stub. The installation lives on the external drive and is shared with Codex; nothing is copied here.
@@ -27,5 +27,6 @@ This is a discovery stub. The installation lives on the external drive and is sh
    - /tag stop: ask a run to end cleanly after the title it is on (launcher: stop).
    - /tag settings: show the saved profile. /tag doctor: dependency and credential check (never print keys).
    - A title with no background on any site gets Tag's plain "No fanart available" fanart.jpg (Dave 2026-12-18: Cove hides titles without fanart). Tell Dave which titles are in the result's no_fanart so he can make a picture; see "When no background exists anywhere".
+   - /tag trailers, or "download trailers": optional kind, on with launcher kinds --on trailer; then trailer.mp4 beside each movie and show from the NFO's link (the link stays; Cove plays the file when present, else YouTube). See "Trailers (optional)". Dave asked for the feature 2026-12-18 but has NOT turned it on yet: ask before turning it on.
 4. Missing clear logos after fill, complete or logos: follow "Logo completion" in the shared SKILL.md. Dave's choice (2026-12-15): create them with the Runway connector (generate the title-only logo from the local poster/banner reference, then its background removal for real transparency), check spelling, edges and transparency, and install with the launcher's install-logo. If Runway is not connected, list the outstanding logos in the answer so Codex can generate them later.
 5. The Synology Tag application (projects/tag, the container on the NAS) and Codex's registration (~/.codex/skills/tag) are separate: do not modify, disable or uninstall either.

@@ -255,9 +255,9 @@ class Fixture(unittest.TestCase):
         self.assertEqual((asked,names),(set(),[]))
 
     def test_kinds_setting(self):
-        self.assertTrue(all(row["fill"] for row in self.cli("kinds")["kinds"].values()))
+        self.assertTrue(all(row["fill"] for row in self.cli("kinds")["kinds"].values() if not row.get("optional")))
         shown=self.cli("kinds","--off","banner","--off","poster")["kinds"]
-        self.assertEqual([k for k,row in shown.items() if not row["fill"]],["poster","banner"])
+        self.assertEqual([k for k,row in shown.items() if not row["fill"] and not row.get("optional")],["poster","banner"])
         self.cli("configure","--movies",str(self.movies),"--default","audit")
         self.assertEqual(json.loads(tag.CONFIG.read_text())["skip"],["poster","banner"])
         os.utime(self.title,(1,1))
@@ -877,7 +877,7 @@ class Fixture(unittest.TestCase):
         with Picture.open(poster) as now:
             self.assertEqual((now.format,now.size),("JPEG",(50,75)))
         self.assertEqual(len(tag.kept()["sets"]),1)
-        off={"quiet":"off","alerts":"off","daily_summary":False,"upkeep":False,"replace_problems":False}
+        off={"quiet":"off","alerts":"off","daily_summary":False,"upkeep":False,"replace_problems":False,"trailers_per_run":40}
         self.assertEqual(self.cli("auto")["auto"],{"tidy":False,"top_up":False,"adopt_markers":False,"full_run_hours":0,**off})
         self.cli("tidy","--auto","on")
         saved=self.cli("auto","--top-up","on","--adopt-markers","on","--full-run-hours","24")["auto"]
@@ -1444,6 +1444,105 @@ class StandInFanart(unittest.TestCase):
                 with self.assertRaises(tag.e.TagError):
                     app.auto_art(m["id"],"fanart")
             self.assertFalse(picture.exists())
+
+class Trailers(unittest.TestCase):
+    setUp=Fixture.setUp
+    cli=Fixture.cli
+
+    def test_only_video_site_links_are_followed(self):
+        import trailers
+        yt="https://www.youtube.com/watch?v=RDwYC3W-Fmc"
+        for text in ("plugin://plugin.video.youtube/play/?video_id=RDwYC3W-Fmc","plugin://plugin.video.youtube/?action=play_video&videoid=RDwYC3W-Fmc",
+                     "https://www.youtube.com/watch?v=RDwYC3W-Fmc&t=3","https://youtu.be/RDwYC3W-Fmc","https://www.youtube.com/embed/RDwYC3W-Fmc"):
+            self.assertEqual(trailers.video_link(text),yt,text)
+        self.assertEqual(trailers.video_link("https://player.vimeo.com/video/123456789"),"https://vimeo.com/123456789")
+        for text in ("","plugin://plugin.video.youtube/play/?video_id=","https://example.com/watch?v=RDwYC3W-Fmc","file:///etc/passwd",
+                     "https://youtube.com.evil.example/watch?v=RDwYC3W-Fmc","--exec rm","https://user:pw@youtube.com/watch?v=RDwYC3W-Fmc"):
+            self.assertIsNone(trailers.video_link(text),text)
+
+    def titles(self,count):
+        out=[]
+        for i in range(count):
+            folder=self.movies/("Film %d (2000)"%i)
+            folder.mkdir()
+            (folder/"movie.nfo").write_text("<movie><title>x</title><trailer>https://youtu.be/RDwYC3W-Fm%d</trailer></movie>"%i)
+            out.append((folder,folder/"movie.nfo"))
+        return out
+
+    def test_fetch_saves_once_and_remembers(self):
+        import trailers
+        asked=[]
+        def get(link,work):
+            asked.append(link)
+            if link.endswith("1"):
+                return None,"Video unavailable"
+            made=Path(work)/"trailer.mp4"; made.write_bytes(b"video")
+            return made,""
+        run=lambda titles,limit=None,clock=1000:trailers.fetch(titles,tag.STATE,limit,sleep=lambda s:None,get=get,check=lambda p:("h264","aac",120.0),now=lambda:clock)
+        with patch.object(trailers,"tools",return_value=("yt-dlp",None)):
+            titles=self.titles(4)
+            (titles[2][0]/"Film 2 (2000)-trailer.mkv").write_bytes(b"theirs")      # the person's own trailer counts
+            titles[3][1].write_text("<movie><title>x</title></movie>")            # no link
+            first=run(titles)
+            self.assertEqual([Path(p).parent.name for p in first["saved"]],["Film 0 (2000)"])
+            self.assertEqual([r["title"] for r in first["not_available"]],["Film 1 (2000)"])
+            self.assertEqual((titles[0][0]/"trailer.mp4").read_bytes(),b"video")
+            self.assertFalse((titles[2][0]/"trailer.mp4").exists())
+            self.assertEqual(len(asked),2)
+            self.assertEqual([x.name for x in titles[0][0].iterdir() if x.name.startswith(".")],[])    # no part file left
+            run(titles)
+            self.assertEqual(len(asked),2)                         # nothing asked again the next day
+            run(titles,clock=1000+8*86400)
+            self.assertEqual(len(asked),3)                         # the missing one is tried again after a week
+            more=self.titles(0)
+            extra=[]
+            for i in (5,6,7):
+                folder=self.movies/("More %d (2001)"%i); folder.mkdir()
+                (folder/"movie.nfo").write_text("<movie><trailer>https://youtu.be/RDwYC3W-Fm%d</trailer></movie>"%i)
+                extra.append((folder,folder/"movie.nfo"))
+            capped=run(extra,limit=2)
+            self.assertEqual((len(capped["saved"]),capped["waiting"]),(2,1))
+        with patch.object(trailers,"tools",return_value=(None,None)):
+            self.assertIn("trailer-tools",trailers.fetch(titles,tag.STATE)["setup_required"])
+
+    def test_three_refusals_pause_the_rest(self):
+        import trailers
+        asked=[]
+        def get(link,work):
+            asked.append(link)
+            return None,"Sign in to confirm you're not a bot"
+        with patch.object(trailers,"tools",return_value=("yt-dlp",None)):
+            titles=self.titles(5)
+            out=trailers.fetch(titles,tag.STATE,sleep=lambda s:None,get=get,check=None)
+            self.assertIn("paused",out)
+            self.assertEqual(len(asked),3)
+            trailers.fetch(titles[:1],tag.STATE,sleep=lambda s:None,get=get,check=None)
+            self.assertEqual(len(asked),4)                         # refused is not "missing": asked again next run
+
+    def test_kind_is_optional_and_runs_after_details(self):
+        import trailers
+        kinds=self.cli("kinds")["kinds"]
+        self.assertEqual((kinds["trailer"]["fill"],kinds["fanart"]["fill"]),(False,True))
+        tag.save_config({"roots":{"movie":str(self.movies)},"default":"fill"})
+        self.assertIn("trailers",self.cli("setup")["still_to_ask"])
+        self.assertTrue(self.cli("kinds","--on","trailer")["kinds"]["trailer"]["fill"])
+        self.assertNotIn("trailers",self.cli("setup")["still_to_ask"])
+        self.assertEqual(self.cli("setup")["saved"]["optional_kinds_on"],["trailer"])
+        (self.title/"movie.nfo").write_text("<movie><title>Test</title><trailer>https://youtu.be/RDwYC3W-Fmc</trailer></movie>")
+        def get(link,work):
+            made=Path(work)/"trailer.mp4"; made.write_bytes(b"video")
+            return made,""
+        real=trailers.fetch
+        with patch.object(trailers,"tools",return_value=("yt-dlp",None)), \
+             patch.object(trailers,"fetch",side_effect=lambda *a,**k:real(*a,sleep=lambda s:None,get=get,check=lambda p:("h264","aac",100.0))):
+            out=self.cli("trailers","--movies",str(self.movies))
+        self.assertEqual(out["trailers"]["saved"],1)
+        self.assertEqual(out["summary"]["created"],1)
+        self.assertTrue((self.title/"trailer.mp4").exists())
+        self.assertIn("<trailer>https://youtu.be/RDwYC3W-Fmc</trailer>",(self.title/"movie.nfo").read_text())      # the link stays
+        listed=self.cli("remove","--kind","trailer","--movies",str(self.movies))
+        self.assertIn("trailer.mp4",json.dumps(listed))
+        self.assertEqual(self.cli("audit","--movies",str(self.movies))["summary"]["movie"],1)                     # still one movie, not two videos
 
 class ListenerStart(unittest.TestCase):
     setUp=Fixture.setUp

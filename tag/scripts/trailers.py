@@ -1,0 +1,188 @@
+"""Optional: a title's trailer saved beside it as trailer.mp4, from the link its NFO already holds.
+
+The link stays in the NFO. Only YouTube and Vimeo links are followed. The download is H.264 video with AAC sound in
+an MP4, at most 1080p, so it plays everywhere; anything else counts as not available. Nothing is ever replaced."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.parse
+from xml.etree import ElementTree as ET
+
+NAME = "trailer.mp4"
+VIDEO = (".mp4", ".mkv", ".mov", ".m4v", ".webm", ".avi")
+RETRY = 7 * 86400          # a trailer that could not be had is asked for again after a week
+PAUSE = 4                  # seconds between downloads, to stay a polite visitor
+LONGEST = 900              # seconds: longer than this is a feature, not a trailer
+BLOCKED = ("sign in to confirm", "not a bot", "http error 429", "too many requests", "rate-limit", "rate limit")
+FORMAT = ("bestvideo[vcodec^=avc1][height<=1080]+bestaudio[acodec^=mp4a]/"
+          "best[vcodec^=avc1][acodec^=mp4a][height<=1080]")
+
+
+def video_link(text):
+    """A link yt-dlp may be given, or None. NFO text is not trusted: only YouTube and Vimeo addresses are built."""
+    text = str(text or "").strip()
+    found = re.search(r"plugin\.video\.youtube/(?:play/)?\?(?:.*&)?(?:videoid|video_id)=([A-Za-z0-9_-]{11})(?:&|$)", text)
+    if found:
+        return "https://www.youtube.com/watch?v=" + found.group(1)
+    found = re.search(r"plugin\.video\.vimeo/play/\?video_id=(\d{6,12})$", text)
+    if found:
+        return "https://vimeo.com/" + found.group(1)
+    try:
+        parts = urllib.parse.urlsplit(text)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or parts.username or parts.password:
+        return None
+    host = (parts.hostname or "").lower().removeprefix("www.").removeprefix("m.")
+    if host == "youtu.be" and re.fullmatch(r"/[A-Za-z0-9_-]{11}", parts.path):
+        return "https://www.youtube.com/watch?v=" + parts.path[1:]
+    if host in ("youtube.com", "youtube-nocookie.com"):
+        number = (urllib.parse.parse_qs(parts.query).get("v") or [""])[0] if parts.path == "/watch" else (re.fullmatch(r"/embed/([A-Za-z0-9_-]{11})", parts.path) or [None, ""])[1]
+        return "https://www.youtube.com/watch?v=" + number if re.fullmatch(r"[A-Za-z0-9_-]{11}", number or "") else None
+    if host in ("vimeo.com", "player.vimeo.com"):
+        found = re.fullmatch(r"(?:/video)?/(\d{6,12})", parts.path)
+        return "https://vimeo.com/" + found.group(1) if found else None
+    return None
+
+
+def nfo_link(path):
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return None
+    for element in root.findall("trailer"):
+        link = video_link(element.text)
+        if link:
+            return link
+    return None
+
+
+def has_trailer(folder):
+    """A trailer the person or another program already put there counts: trailer.* or <anything>-trailer.*"""
+    try:
+        names = [x.name for x in os.scandir(folder) if x.is_file()]
+    except OSError:
+        return True   # a folder that cannot be read gets nothing
+    return any(Path(n).suffix.lower() in VIDEO and re.search(r"(?i)(?:^|[ ._-])trailer$", Path(n).stem) for n in names if not n.startswith("."))
+
+
+def tools():
+    """(yt-dlp, node or None), or (None, None) when the downloader is not installed."""
+    return shutil.which("yt-dlp"), shutil.which("node")
+
+
+def probe(path):
+    """(video codec, audio codec, seconds) of a file, read with ffprobe."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name:format=duration", "-of", "json", str(path)],
+                         capture_output=True, text=True, timeout=120)
+    data = json.loads(out.stdout or "{}")
+    kinds = {s.get("codec_type"): s.get("codec_name") for s in data.get("streams") or ()}
+    return kinds.get("video"), kinds.get("audio"), float((data.get("format") or {}).get("duration") or 0)
+
+
+def download(link, work, run=subprocess.run):
+    """The downloaded file's path, or a sentence saying why there is none."""
+    program, node = tools()
+    command = [program, "--no-playlist", "--no-progress", "--quiet", "--no-warnings", "--ignore-config", "--no-cache-dir",
+               "--socket-timeout", "30", "--retries", "2", "--match-filter", "duration<=%d & !is_live" % LONGEST, "--max-filesize", "700M",
+               "-f", FORMAT, "--merge-output-format", "mp4", "-o", str(Path(work) / "trailer.%(ext)s")]
+    if node:
+        command += ["--js-runtimes", "node:" + node]
+    try:
+        done = run(command + [link], capture_output=True, text=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        return None, "the download took too long"
+    made = Path(work) / "trailer.mp4"
+    if done.returncode or not made.is_file() or not made.stat().st_size:
+        said = (done.stderr or done.stdout or "").strip().splitlines()
+        return None, re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*)?(\S+:\s*)?", "", said[-1])[:160] if said else "no H.264 version of 15 minutes or less"
+    return made, ""
+
+
+def place(made, folder):
+    """Move the finished file in whole or not at all; never over a trailer that appeared meanwhile. True when placed."""
+    target, part = Path(folder) / NAME, Path(folder) / (".tag-" + os.urandom(6).hex() + ".tmp")
+    try:
+        shutil.copyfile(made, part)
+        if has_trailer(folder):
+            return False
+        os.rename(part, target)
+        return True
+    finally:
+        try:
+            part.unlink()
+        except OSError:
+            pass
+
+
+def fetch(titles, state, limit=None, stopped=lambda: False, note=lambda **k: None, sleep=time.sleep, get=download, check=probe, now=time.time):
+    """titles: [(title folder, its NFO path)]. Saves each missing trailer its NFO links to. Returns the report part."""
+    report = {"saved": [], "not_available": [], "waiting": 0}
+    if not tools()[0]:
+        report["setup_required"] = "Trailers need the downloader: run ./trailer-tools-mac.sh in the skill's folder once"
+        return report
+    memory = Path(state) / "trailers.json"
+    try:
+        known = json.loads(memory.read_text())
+    except (OSError, ValueError):
+        known = {}
+    def remember():
+        temp = memory.with_suffix(".new")
+        temp.write_text(json.dumps(known, ensure_ascii=False))
+        temp.replace(memory)
+    refused = []
+    for folder, nfo in titles:
+        if stopped():
+            break
+        folder = str(folder)
+        try:
+            version = str(os.stat(nfo).st_mtime_ns)
+        except OSError:
+            continue
+        old = known.get(folder) or {}
+        if old.get("nfo") == version and (old.get("done") or old.get("none") or now() - old.get("tried", 0) < RETRY):
+            continue   # nothing has changed since Tag last looked
+        if has_trailer(folder):
+            known[folder] = {"nfo": version, "done": True}
+            continue
+        link = nfo_link(nfo)
+        if not link:
+            known[folder] = {"nfo": version, "none": True}
+            continue
+        if limit is not None and len(report["saved"]) >= limit:
+            report["waiting"] += 1
+            continue
+        note(current=Path(folder).name)
+        with tempfile.TemporaryDirectory(prefix="tag-trailer-") as work:
+            made, why = get(link, work)
+            if made:
+                video, audio, seconds = check(made)
+                if video != "h264" or audio not in ("aac", None) or not 5 <= seconds <= LONGEST:
+                    made, why = None, "the download was not a playable H.264 trailer"
+            if made and place(made, folder):
+                report["saved"].append(str(Path(folder) / NAME))
+                known[folder] = {"nfo": version, "done": True}
+                note(saved=str(Path(folder) / NAME))
+                refused = []
+            elif made:
+                known[folder] = {"nfo": version, "done": True}
+            else:
+                known[folder] = {"nfo": version, "tried": now(), "why": why}
+                report["not_available"].append({"title": Path(folder).name, "why": why})
+                refused = refused + [folder] if any(word in why.lower() for word in BLOCKED) else []
+        remember()
+        if len(refused) >= 3:
+            report["paused"] = "The video site is turning downloads away for now; the rest are left for the next run"
+            for name in refused:   # these were refused, not missing: ask again next run
+                known.pop(name, None)
+            break
+        sleep(PAUSE)
+    remember()
+    if report["waiting"]:
+        report["note"] = "%d more trailer(s) are left for the next run (at most %d a run; ./run trailers fetches them all now)" % (report["waiting"], limit)
+    return report

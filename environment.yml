@@ -7,3 +7,7 @@ dependencies:
   - ffmpeg
   - numpy>=2,<3
   - av>=17,<18
+  - nodejs
+  - pip
+  - pip:
+      - yt-dlp[default,curl-cffi]

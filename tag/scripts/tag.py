@@ -24,6 +24,7 @@ import care
 import listen
 import mend
 import more
+import trailers
 import visual
 
 BASE = Path(__file__).resolve().parents[2]
@@ -32,6 +33,7 @@ CONFIG = STATE / "local.json"
 SIDE = False   # True in a priority run that works beside a full run: its own progress file, and it leaves the shared scan memory alone
 MODES = ("audit", "fill", "logos", "markers", "complete", "enrich")
 TOOLS = ("ffmpeg", "ffprobe", "fpcalc")
+TRAILER_TOOLS = ("yt-dlp", "node")   # only for the optional trailer downloads
 
 
 def check_roots(roots):
@@ -258,19 +260,20 @@ def setup_report():
     keys = os.environ.get("TAG_KEYS_DIR") or ""
     s = services()
     done = bool(config.get("interviewed"))
-    topics = {"folders": bool(config.get("roots")), "default_action": bool(config.get("default")), "kinds": "skip" in config,
+    topics = {"folders": bool(config.get("roots")), "default_action": bool(config.get("default")), "kinds": "skip" in config, "trailers": "extras" in config,
               "thumbnail_folders": "thumb_folders" in config, "sonarr_radarr": "managers" in config,
               "app_upkeep": "upkeep" in (config.get("auto") or {}) or ("managers" in config and not config.get("managers")),
               "keys": all(bool(s.key(k)) for k in e.KEY_NAMES)}
     return {"first_run": not config, "interviewed": done,
             "still_to_ask": [] if done else [name for name, settled in topics.items() if not settled],
             "saved": {"folders": config.get("roots") or {}, "default_action": config.get("default"),
-                      "kinds_off": config.get("skip") or [], "thumbnail_folders": config.get("thumb_folders") or [],
+                      "kinds_off": config.get("skip") or [], "optional_kinds_on": config.get("extras") or [], "thumbnail_folders": config.get("thumb_folders") or [],
                       "sonarr_radarr": config.get("managers") or {},
                       "app_upkeep": {k: bool((config.get("auto") or {}).get(k)) for k in ("upkeep", "replace_problems")}},
             "keys_folder": keys, "keys_found": {**{k: bool(s.key(k)) for k in e.KEY_NAMES},
                                                 **{name: bool(keys and e.read_secret(str(Path(keys) / (name + "_api_key")))) for name in (*MANAGERS, "sabnzbd")}},
-            "tools": {t: bool(shutil.which(t)) for t in TOOLS}, "listener": listen.status(STATE)}
+            "tools": {t: bool(shutil.which(t)) for t in TOOLS}, "trailer_tools": {t: bool(shutil.which(t)) for t in TRAILER_TOOLS},
+            "listener": listen.status(STATE)}
 
 
 LISTENER_PLIST = Path.home() / "Library" / "LaunchAgents" / "cloud.tag-skill.listener.plist"
@@ -628,6 +631,33 @@ FILL_KINDS = {
 }
 
 
+# Kinds nobody gets unless they ask: large files from another kind of site.
+OPTIONAL_KINDS = {"trailer": "trailer.mp4 (the trailer its details link to, downloaded beside each movie and show)"}
+TRAILERS_PER_RUN = 40
+
+
+def fetch_trailers(app,items,report,rows,progress,limit):
+    """Save the trailer each title's details link to, where there is none yet. Runs after details and artwork, before markers."""
+    progress.write(force=True,stage="trailers",current=None)
+    titles=[]
+    for m in items:
+        folder=app.show_dir(m)[1]
+        titles.append((folder,folder/("tvshow.nfo" if m["media_type"]=="tv" else app.nfo_target(m,"title")[2])))
+    kinds={str(app.show_dir(m)[1]):m for m in items}
+    def note(current=None,saved=None):
+        if current:
+            progress.write(force=True,current=current)
+        if saved:
+            place=str(Path(saved).parent)
+            m=kinds[place]
+            row=rows.setdefault(place,dict(id=m["id"],path=place,type=m["media_type"],issues=[],seasons=0,videos=0,created=[]))
+            row["created"]=row["created"]+[trailers.NAME]
+            row.pop("unchanged",None)
+            progress.made([saved])
+    found=trailers.fetch(titles,STATE,limit,stop_requested,note)
+    report["trailers"]={**found,"saved":len(found["saved"])}
+
+
 def inventory(app,m):
     """The sidecar files Tag looks after for one title. Kinds that are turned off are left out, so they are neither made nor reported."""
     root,folder = app.show_dir(m)
@@ -858,6 +888,23 @@ class Progress:
             os.replace(temporary,self.file)
         except OSError:
             pass  # a progress note must never stop the run
+
+    def made(self,lines):
+        """Files made outside a title's own row (trailers): counted, shown as recent, and written to the journal for news and undo."""
+        d=self.data
+        d["created"]+=len(lines)
+        d["recent"]=(d["recent"]+lines)[-10:]
+        try:
+            with self.log.open("a") as log:
+                log.write("".join(line+"\n" for line in lines))
+            with (STATE/"journal.log").open("a") as journal:
+                if not self.header:
+                    journal.write("%d\t#run %s\t%s\n"%(d["started"],d["action"],d["target"] or ""))
+                    self.header=True
+                journal.write("".join("%d\t%s\n"%(time.time(),line) for line in lines))
+        except OSError:
+            pass
+        self.write(force=True)
 
     def title(self,row):
         d=self.data
@@ -1093,6 +1140,7 @@ REMOVE_KINDS = {
     "nfo": "movie.nfo, tvshow.nfo and episode .nfo files",
     "markers": "intro and credit markers (<video>.edl)",
     "video-thumb": "hidden thumbnails in the extra video folders (.<video>.jpg)",
+    "trailer": "trailer.mp4 beside movies and shows",
 }
 
 
@@ -1112,7 +1160,7 @@ def remove_matches(folder,kinds,level):
             continue
         kind=None
         if level in ("movie","show"):
-            kind={"fanart.jpg":"fanart","poster.jpg":"poster","clearlogo.png":"logo"}.get(low)
+            kind={"fanart.jpg":"fanart","poster.jpg":"poster","clearlogo.png":"logo","trailer.mp4":"trailer"}.get(low)
             if low in ("movie.nfo","tvshow.nfo"):
                 kind="nfo"
         if level=="show":
@@ -1349,7 +1397,7 @@ def details_done(roots):
     return count
 
 
-def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=2,full=False,between=None,skip=None,auto=None,match=None,art_name=None):
+def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=2,full=False,between=None,skip=None,auto=None,match=None,art_name=None,extras=(),limit=None):
     check_roots(roots)
     if target is not None and (not target.strip() or not Path(target).is_absolute()):
         raise ValueError("Use an exact absolute title path")
@@ -1445,6 +1493,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
                and not (app.library_errors.get(str(app.item_root(m))) and mode!="audit")]
         # complete runs in two passes: details and artwork for every title first, markers (the slow part) last.
         passes=("fill","markers") if mode=="complete" else (mode,)
+        per_run=limit if limit is not None else None if target or mode=="trailers" else ((auto or {}).get("trailers_per_run",TRAILERS_PER_RUN) or None)
         rows={}
         if match is not None:   # the person named the right title for this folder
             if len(items)!=1:
@@ -1453,6 +1502,9 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
             items=[app.get(items[0]["id"])]
             report["matched"]={"folder":items[0]["folder"],"number":int(match)}
         for number,step in enumerate(passes):
+            if step=="trailers":
+                fetch_trailers(app,items,report,rows,progress,per_run)
+                continue
             label={"fill":"details and artwork","markers":"markers"}.get(step,"working") if len(passes)>1 else "working"
             progress.data["done"]=progress.data["unchanged"]=0  # both count titles within the current pass
             progress.write(force=True,stage=label,total=len(items))
@@ -1509,6 +1561,8 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
                     report["issues"].append([m["folder"],str(err) if isinstance(err,(OSError,e.TagError,ValueError)) else type(err).__name__])
             if "stopped" in report:
                 break
+            if step=="fill" and "trailer" in extras and art_name is None and source is None:
+                fetch_trailers(app,items,report,rows,progress,per_run)
             if between and number==0 and len(passes)>1:
                 between(report)
         if between and len(passes)==1 and "stopped" not in report:
@@ -1535,7 +1589,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request","activity","match","replace","kept","auto","undo"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request","activity","trailers","match","replace","kept","auto","undo"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
@@ -1543,8 +1597,10 @@ def main():
     parser.add_argument("--source",type=Path)
     parser.add_argument("--folder",action="append",help="With thumbs: an extra video folder. Repeat for more")
     parser.add_argument("--save",action="store_true",help="With thumbs: remember the given folders")
-    parser.add_argument("--off",action="append",choices=tuple(FILL_KINDS),help="With kinds: stop making this kind. Repeat for more")
-    parser.add_argument("--on",action="append",choices=tuple(FILL_KINDS),help="With kinds: make this kind again. Repeat for more")
+    parser.add_argument("--limit",type=int,help="With trailers: fetch at most this many now")
+    parser.add_argument("--trailers-per-run",type=int,help="With auto: the most trailers an ordinary run fetches (default 40, 0 for no limit)")
+    parser.add_argument("--off",action="append",choices=(*FILL_KINDS,*OPTIONAL_KINDS),help="With kinds: stop making this kind. Repeat for more")
+    parser.add_argument("--on",action="append",choices=(*FILL_KINDS,*OPTIONAL_KINDS),help="With kinds: make this kind again. Repeat for more")
     parser.add_argument("--sonarr",help="With managers: Sonarr's address, such as http://192.168.1.10:8989, or off")
     parser.add_argument("--radarr",help="With managers: Radarr's address, or off")
     parser.add_argument("--sabnzbd",help="With managers: SABnzbd's address, or off")
@@ -1606,6 +1662,10 @@ def main():
                           ("upkeep",args.upkeep),("replace_problems",args.replace_problems)):
             if value:
                 auto[key]=value=="on"
+        if args.trailers_per_run is not None:
+            if args.trailers_per_run<0:
+                parser.error("--trailers-per-run is 0 (no limit) or more")
+            auto["trailers_per_run"]=args.trailers_per_run
         if args.full_run_hours is not None:
             if not 0<=args.full_run_hours<=24*30:
                 parser.error("--full-run-hours is 0 (never) to 720")
@@ -1616,7 +1676,8 @@ def main():
         return {**({"details_counted_as_done":marked} if marked is not None else {}),"auto":{"tidy":bool(auto.get("tidy")),"top_up":bool(auto.get("top_up")),"adopt_markers":bool(auto.get("adopt_markers")),
                         "full_run_hours":auto.get("full_run_hours") or 0,"quiet":auto.get("quiet") or "off",
                         "alerts":"on" if auto.get("notify") else "off","daily_summary":bool(auto.get("daily_summary")),
-                        "upkeep":bool(auto.get("upkeep")),"replace_problems":bool(auto.get("replace_problems"))},
+                        "upkeep":bool(auto.get("upkeep")),"replace_problems":bool(auto.get("replace_problems")),
+                        "trailers_per_run":auto.get("trailers_per_run",TRAILERS_PER_RUN)},
                 "meaning":{"tidy":"the listener tidies a title's left-behind files before filling it after an import",
                            "top_up":"ordinary runs also add missing details (ratings, cast, trailers) to NFOs that already exist, about weekly per title",
                            "adopt_markers":".edl files in Tag's own form that this copy did not write (the Tag app's) are treated as Tag's and updated",
@@ -1624,9 +1685,10 @@ def main():
                            "quiet":"hours when a full run pauses its marker work; imports are still handled",
                            "alerts":"the listener runs the person's alert command when something goes wrong (an import fails, the share or the managers stay away)",
                            "daily_summary":"one alert a day saying what Tag did",
+                           "trailers_per_run":"when trailers are turned on in kinds: the most an ordinary run downloads (0 = no limit); ./run trailers fetches all",
                            "upkeep":"a plain run, and the listener every hour, apply activity's safe repairs in Sonarr and Radarr; the listener alerts about what is left",
                            "replace_problems":"the person's standing yes: a wrong release may be rejected and a damaged library video fetched again (activity --reject / --redownload) without asking each time"}}
-    if args.tidy or args.top_up or args.adopt_markers or args.details_done or args.quiet or args.notify or args.daily_summary or args.upkeep or args.replace_problems or args.full_run_hours is not None:
+    if args.tidy or args.top_up or args.adopt_markers or args.details_done or args.quiet or args.notify or args.daily_summary or args.upkeep or args.replace_problems or args.trailers_per_run is not None or args.full_run_hours is not None:
         parser.error("Those options belong to auto")
     if args.mode=="kept":
         if sum(x is not None for x in (args.restore,args.forget,args.older_than))>1:
@@ -1751,13 +1813,15 @@ def main():
         if roots or args.target or args.source or args.default or args.fast or args.folder or args.save or args.kind or args.confirm:
             parser.error("kinds takes only --off and --on")
         skip=(set(config.get("skip") or ())|set(args.off or ()))-set(args.on or ())
+        extras=(set(config.get("extras") or ())|set(args.on or ()))-set(args.off or ())
         if args.off or args.on:
-            config={**config,"skip":[k for k in FILL_KINDS if k in skip]}
+            config={**config,"skip":[k for k in FILL_KINDS if k in skip],"extras":[k for k in OPTIONAL_KINDS if k in extras]}
             temp=CONFIG.with_suffix(".new")
             temp.write_text(json.dumps(config,indent=2)+"\n")
             temp.replace(CONFIG)
-        return {"kinds":{k:{"fill":k not in skip,"what":FILL_KINDS[k]} for k in FILL_KINDS},
-                "note":"Kinds that are off are not made and not reported as missing. Files already in the library stay; use remove to delete them."}
+        return {"kinds":{**{k:{"fill":k not in skip,"what":FILL_KINDS[k]} for k in FILL_KINDS},
+                         **{k:{"fill":k in extras,"what":OPTIONAL_KINDS[k],"optional":True} for k in OPTIONAL_KINDS}},
+                "note":"Kinds that are off are not made and not reported as missing. Files already in the library stay; use remove to delete them. Optional kinds are off until turned on."}
     if args.off or args.on:
         parser.error("--off and --on belong to kinds")
     if args.mode=="remove":
@@ -1779,7 +1843,7 @@ def main():
         if not roots or not args.default or args.target or args.source:
             parser.error("Supply all desired roots and --default together")
         check_roots(roots)
-        config={**{k:v for k,v in config.items() if k in ("thumb_folders","skip","managers","interviewed","auto")},"roots":roots,"default":args.default}
+        config={**{k:v for k,v in config.items() if k in ("thumb_folders","skip","extras","managers","interviewed","auto")},"roots":roots,"default":args.default}
         temp=CONFIG.with_suffix(".new")
         temp.write_text(json.dumps(config,indent=2)+"\n")
         temp.replace(CONFIG)
@@ -1789,7 +1853,9 @@ def main():
     if args.target is not None and not args.mode:
         parser.error("Specify an action with --target")
     mode=args.mode or config.get("default")
-    if mode is not None and mode not in (*MODES,"install-logo"):
+    if args.limit is not None and mode!="trailers":
+        parser.error("--limit belongs to trailers")
+    if mode is not None and mode not in (*MODES,"install-logo","trailers"):
         parser.error("Invalid default action")
     roots=roots or config.get("roots")
     if not roots or not mode:
@@ -1804,7 +1870,8 @@ def main():
     if args.mode is None and config.get("thumb_folders"):
         # A bare run does everything saved. Thumbnails come after details and artwork and before the slow markers.
         between=lambda report: report.__setitem__("thumbs",saved_thumbs(config["thumb_folders"]))
-    return execute(roots,mode,args.target,args.source,fast=args.fast,workers=args.workers,full=args.full,between=between,skip=config.get("skip"),auto=auto)
+    return execute(roots,mode,args.target,args.source,fast=args.fast,workers=args.workers,full=args.full,between=between,skip=config.get("skip"),auto=auto,
+                   extras=config.get("extras") or (),limit=args.limit if mode=="trailers" else None)
 
 
 def saved_thumbs(folders):
