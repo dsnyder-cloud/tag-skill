@@ -9,7 +9,7 @@ when you ask in plain words. It has several parts, and **you use only the ones y
 | **Intro and credit markers** | `.edl` files for TV episodes, found by listening to the episodes and reading the title and credit frames on your Mac | Nothing extra |
 | **Thumbnails for other videos** | A small hidden 16:9 picture beside each video in folders of home videos or clips | Nothing extra |
 | **Housekeeping** | A health check of the folders, tidying files left behind when a video is replaced, and removing a whole kind of file | Nothing extra |
-| **Sonarr, Radarr and SABnzbd** | Answers about your library, what's on, what's downloading and what's new; adding a title; running Tag by itself when something is imported | Those apps and their keys |
+| **Sonarr, Radarr and SABnzbd** | Answers about your library, what's on, what's downloading and what's new; adding a title; running Tag by itself when something is imported; keeping the apps' Activity in order when downloads get stuck | Those apps and their keys |
 
 **You don't have to use all of it.** Tell the assistant what you don't need and Tag leaves it
 alone. Some examples:
@@ -152,6 +152,29 @@ the rest without this part. With it you can ask:
 - "Add Severance." Tag looks it up, shows you the matches and what it would do, and adds it
   only after you say yes. The same goes for "search for the missing episodes of …".
 
+### Looking after the apps
+
+Sometimes a download finishes but stays in Activity: the file was imported and the app never
+recorded it, the app blocked the import because the release was named a little differently, or
+the download failed in a way the app won't clean up. Ask "check Sonarr and Radarr" (or "why
+is nothing importing?") and Tag compares each app's Activity with what is really there.
+
+It repairs three things, none of which can lose anything: it clears downloads that are already
+in your library, clears failed downloads the app will never handle, and imports a blocked
+download when the release's own name is the title the app expects. Everything else it shows
+you. A download that turns out to be a different film can be thrown away and searched for
+again, and so can a library video that is damaged; both wait for your yes.
+
+Say "keep Sonarr and Radarr in order by yourself" and Tag does the safe repairs on every run
+and, with the listener, every hour, and sends you one message when a download needs a look.
+You can also give a standing yes for replacing wrong or damaged downloads. The first-run
+questions ask about both.
+
+The report also says when the apps are struggling (their own warnings, a database that
+couldn't be written to, a log level that is too chatty, a download program that doesn't pause
+while unpacking), and the assistant can explain what to change. Tag doesn't change the apps'
+settings itself.
+
 It also makes Tag better at its main job:
 
 - It uses the database ID Sonarr and Radarr already hold for each title, so a folder is
@@ -172,9 +195,9 @@ webhook in Sonarr and Radarr, and on a Mac it reconnects the media share when th
 An import is handled right away even when a full run is in progress: Tag does the new title
 beside the full run, which carries on.
 
-Tag reads from these apps. The one exception is adding a title or starting a search, which
-happens only when you ask for it and confirm. It never changes their settings, and it never
-pauses, deletes or retries a download.
+Tag reads from these apps. The exceptions are adding a title or starting a search, and the
+upkeep described above; both happen only when you ask and confirm, or after you turned upkeep
+on. It never changes their settings and never pauses a download.
 
 Tell your assistant "connect tag to Sonarr and Radarr" and it walks you through it: the
 addresses, an API key from each (saved in the `keys` folder as `sonarr_api_key`,

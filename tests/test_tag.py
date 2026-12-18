@@ -877,7 +877,7 @@ class Fixture(unittest.TestCase):
         with Picture.open(poster) as now:
             self.assertEqual((now.format,now.size),("JPEG",(50,75)))
         self.assertEqual(len(tag.kept()["sets"]),1)
-        off={"quiet":"off","alerts":"off","daily_summary":False}
+        off={"quiet":"off","alerts":"off","daily_summary":False,"upkeep":False,"replace_problems":False}
         self.assertEqual(self.cli("auto")["auto"],{"tidy":False,"top_up":False,"adopt_markers":False,"full_run_hours":0,**off})
         self.cli("tidy","--auto","on")
         saved=self.cli("auto","--top-up","on","--adopt-markers","on","--full-run-hours","24")["auto"]
@@ -1289,6 +1289,120 @@ class Fixture(unittest.TestCase):
             self.assertEqual(len(video.with_suffix(".edl").read_text().splitlines()),2)
             self.assertEqual(old.read_text(),"1\t3\t3\n")
             self.assertEqual(tag.execute({"tv":str(self.tv)},"markers")["summary"]["created"],0)
+
+class Upkeep(unittest.TestCase):
+    setUp=Fixture.setUp
+    cli=Fixture.cli
+
+    """Sonarr/Radarr Activity: what is repaired by itself, what is left to judge, and the three one-item actions."""
+    def apps(self,queue,files=None,movies=None,logs=()):
+        import mend
+        sent=[]
+        movies=movies or {}
+        def call(t,name,path,method="GET",body=None):
+            if method!="GET":
+                sent.append((name,method,path,body)); return {}
+            if path=="/system/status": return {"version":"1","startTime":"2026-01-01T00:00:00Z"}
+            if path=="/health": return []
+            if path=="/config/host": return {"logLevel":"debug"}
+            if path.startswith("/log"): return {"records":list(logs) if "page=1&" in path else []}
+            if path.startswith("/queue"): return {"records":queue}
+            if path.startswith("/manualimport"): return (files or {}).get(path.split("downloadId=")[1].split("&")[0],[])
+            if path.startswith("/movie/"): return movies[int(path.rsplit("/",1)[1])]
+            if path=="/movie": return list(movies.values())
+            raise AssertionError(path)
+        for target,value in ((tag,"managers"),):
+            pp=patch.object(target,value,return_value={"radarr":("http://x","KEY")}); pp.start(); self.addCleanup(pp.stop)
+        for name,value in (("call",call),):
+            pp=patch.object(mend,name,value); pp.start(); self.addCleanup(pp.stop)
+        pp=patch.object(tag,"sabnzbd",return_value=None); pp.start(); self.addCleanup(pp.stop)
+        return mend,sent
+
+    def row(self,id,download,title,movie,status="completed",state="importBlocked",said="matched to movie by ID. Manual Import required."):
+        return {"id":id,"downloadId":download,"title":title,"movieId":movie,"status":status,"trackedDownloadState":state,
+                "trackedDownloadStatus":"warning","statusMessages":[{"title":title,"messages":[said]}]}
+
+    def film_file(self,movie,name="film.mkv",rejections=()):
+        return {"path":"/d/"+name,"quality":{},"languages":[],"movie":{"id":movie},"rejections":list(rejections)}
+
+    def test_name_check(self):
+        import mend
+        film=lambda title,year,*other:{"title":title,"year":year,"alternateTitles":[{"title":o} for o in other]}
+        for release,title,same in (("Friday.The.13Th.2009.2009.1080p.WEB-DL",film("Friday the 13th",2009),True),
+                                   ("Nightmare.On.Elm.Street.1984.Uncut.2160p",film("A Nightmare on Elm Street",1984),True),
+                                   ("Jason.X.2002.2160p",film("Jason X",2001),True),
+                                   ("The.Texas.Chainsaw.Massacre.2.1986.1080p",film("The Texas Chainsaw Massacre Part 2",1986),True),
+                                   ("Blade.Runner.2049.2017.2160p",film("Blade Runner 2049",2017),True),
+                                   ("Some.Story.Part.I.2010.MULTi",film("Some Story: Part 1",2010),True),
+                                   ("Mad.Max.3.Beyond.Thunderdome.1985",film("Mad Max Beyond Thunderdome",1985,"Mad Max 3: Beyond Thunderdome"),True),
+                                   ("One.Of.The.Good.Ones.2026.1080p",film("The Chronicles of Riddick",2004),False),
+                                   ("Prevenge.2017.1080p",film("Revenge",2017),False),
+                                   ("Terminator.2.Judgment.Day.1997.2160p",film("Terminator 2: Judgment Day",1991),False)):
+            self.assertEqual(mend.name_matches("radarr",release,title),same,release)
+        self.assertTrue(mend.name_matches("sonarr","Richard.Hammonds.How.to.Build.a.Planet.S01E02.720p",{"title":"How to Build a Planet (2013)"}))
+        self.assertFalse(mend.name_matches("sonarr","Another.Show.S01E02.720p",{"title":"How to Build a Planet"}))
+
+    def test_safe_repairs_only(self):
+        movies={1:{"id":1,"title":"Jason X","year":2001,"hasFile":False},2:{"id":2,"title":"Revenge","year":2017,"hasFile":False},
+                3:{"id":3,"title":"Here Already","year":2000,"hasFile":True}}
+        queue=[self.row(11,"A","Jason.X.2002.2160p.WEB-DL",1),self.row(12,"B","Prevenge.2017.1080p.WEB-DL",2),
+               self.row(13,"C","Here.Already.2000.1080p",3,state="importPending"),
+               self.row(14,"D","Gone.2001.1080p",None,status="failed",state="failed",said="Download wasn't grabbed by Radarr, skipping"),
+               self.row(15,"E","Still.Coming.2020",1,status="downloading",state="downloading")]
+        files={"A":[self.film_file(1),self.film_file(1,"sample.mkv",[{"reason":"Sample"}])],"B":[self.film_file(2)],"C":[]}
+        logs=[{"time":"2999-01-01T00:00:00Z","message":"database is locked","logger":"x"}]
+        mend,sent=self.apps(queue,files,movies,logs)
+        look=self.cli("activity")
+        self.assertEqual(sent,[])                                  # looking changes nothing
+        part=look["radarr"]
+        self.assertEqual((part["left_over"],part["dead"],part["blocked_sure"]),(["Here.Already.2000.1080p"],["Gone.2001.1080p"],["Jason.X.2002.2160p.WEB-DL"]))
+        self.assertEqual([(x["id"],x["name_matches"],x["app_is_sure"]) for x in part["needs_attention"]],[("B",False,True)])
+        self.assertEqual((look["repairs"],look["needs_attention"],part["database_locked_errors"]),(3,True,1))
+        self.assertEqual(len(look["advice"]),2)                    # the locked database and the debug log level
+        self.cli("activity","--confirm")
+        imported=[b for n,m,p,b in sent if p=="/command" and b["name"]=="ManualImport"]
+        self.assertEqual([[f["path"] for f in b["files"]] for b in imported],[["/d/film.mkv"]])    # the sample stays behind, the wrong film is not imported
+        removed=[(p,b) for n,m,p,b in sent if m=="DELETE"]
+        self.assertEqual(len(removed),1)
+        self.assertIn("blocklist=false",removed[0][0])
+        self.assertEqual(removed[0][1],{"ids":[13,14]})
+
+    def test_one_download_or_file(self):
+        movies={2:{"id":2,"title":"Revenge","year":2017,"hasFile":False},
+                4:{"id":4,"title":"Broken","year":1999,"hasFile":True,"monitored":False,"path":"/data/media/Movies/Broken (1999)",
+                   "movieFile":{"id":77,"relativePath":"Broken (1999).mkv","size":5e9}}}
+        mend,sent=self.apps([self.row(12,"B","Prevenge.2017.1080p.WEB-DL",2)],{"B":[self.film_file(2)]},movies)
+        for args in (("--reject","B"),("--import","B"),("--redownload","/Volumes/Media/Movies/Broken (1999)/Broken (1999).mkv")):
+            self.assertIn("would_do",self.cli("activity",*args)["one"])
+        self.assertEqual(sent,[])                                  # nothing without --confirm
+        self.cli("activity","--reject","B","--confirm")
+        self.assertIn("blocklist=true",sent[0][2])
+        self.assertEqual(sent[1][3],{"name":"MoviesSearch","movieIds":[2]})
+        del sent[:]
+        self.cli("activity","--redownload","/Volumes/Media/Movies/Broken (1999)/Broken (1999).mkv","--confirm")
+        self.assertEqual([(m,p) for n,m,p,b in sent],[("DELETE","/moviefile/77"),("PUT","/movie/4"),("POST","/command")])
+        self.assertTrue(sent[1][3]["monitored"])
+        with self.assertRaises(ValueError):
+            self.cli("activity","--redownload","/Volumes/Media/Movies/Unknown (1990)/Unknown.mkv")
+        with self.assertRaises(ValueError):
+            self.cli("activity","--import","NOPE")
+
+    def test_upkeep_setting_and_listener(self):
+        tag.save_config({"roots":self.roots,"default":"audit","managers":{"radarr":"http://x"}})
+        self.assertIn("app_upkeep",self.cli("setup")["still_to_ask"])
+        self.assertTrue(self.cli("auto","--upkeep","on","--replace-problems","on")["auto"]["upkeep"])
+        setup=self.cli("setup")
+        self.assertNotIn("app_upkeep",setup["still_to_ask"])
+        self.assertEqual(setup["saved"]["app_upkeep"],{"upkeep":True,"replace_problems":True})
+        import listen
+        told=[]
+        report={"repairs":2,"radarr":{"needs_attention":[{"release":"Prevenge.2017"}]}}
+        listener=listen.Listener(self.root/"state",lambda:self.roots,lambda folder:None,lambda since:[],settings=lambda:{"upkeep":True,"notify":"x"},
+                                 notify=lambda text:told.append(text) or True,shares=lambda:{},upkeep=lambda:report)
+        listener.data["hello"]="x"
+        listener.care(); listener.care()
+        self.assertEqual(len([x for x in told if "need a look" in x]),1)       # one alert for one set of problems
+        self.assertTrue(any("upkeep: 2 repair" in line for line in listener.data["log"]))
 
 if __name__=="__main__":
     unittest.main()

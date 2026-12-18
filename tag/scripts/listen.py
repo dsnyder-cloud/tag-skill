@@ -73,7 +73,8 @@ def hook_folder(roots, payload):
 
 class Listener:
     def __init__(self, state, roots, run, imports, clock=time.time, settings=lambda: {}, notify=lambda text: None,
-                 heal=lambda: [], shares=shares, reconnect=reconnect, later=None):
+                 heal=lambda: [], shares=shares, reconnect=reconnect, later=None, upkeep=lambda: None):
+        self.upkeep = upkeep
         self.later, self.marking = later, None   # later: starts, checks and stops a markers run that works in the background
         self.settings, self.notify, self.heal, self.shares, self.reconnect = settings, notify, heal, shares, reconnect
         self.file, self.roots, self.run, self.imports, self.clock = Path(state) / "listen.json", roots, run, imports, clock
@@ -130,6 +131,8 @@ class Listener:
                     known[place] = address
             self.save()
         self.mend()
+        if self.settings().get("upkeep"):
+            self.look_after()
         command_set = self.settings().get("notify")
         if command_set and self.data.get("hello") != command_set:
             if self.notify("Tag: alerts are on\nThis is the one-time test. From now on Tag writes here only when something goes wrong"
@@ -150,6 +153,23 @@ class Listener:
                 failed = sum(" gave up: " in line for line in day)
                 self.notify("Tag: daily summary\nIn the last 24 hours: %d import(s) handled, %d problem(s)%s." % (
                     done, failed, ", %d waiting" % len(self.data["queue"]) if self.data["queue"] else ""))
+
+    def look_after(self):
+        """Hourly, when the person turned upkeep on: the safe repairs in Sonarr and Radarr, and an alert about what is left."""
+        try:
+            report = self.upkeep() or {}
+        except Exception as err:
+            with self.lock:
+                self.note("could not check Sonarr and Radarr: " + str(err)[:100])
+            return
+        left = ["%s: %s" % (name, row.get("release")) for name in ("sonarr", "radarr") for row in (report.get(name) or {}).get("needs_attention") or ()]
+        with self.lock:
+            if report.get("repairs"):
+                self.note("upkeep: %d repair(s) in Sonarr and Radarr" % report["repairs"])
+            self.save()
+        key = "upkeep " + "|".join(sorted(left))[:200]
+        if left and key not in self.data.get("alerts", {}):   # one alert for one set of problems, not one every six hours
+            self.alert(key, "%d download(s) need a look\n%s\nSee them with: activity" % (len(left), "\n".join(left[:12])))
 
     def mend(self):
         """Connect a media share again when a saved library folder has gone missing. True when one came back."""
@@ -480,13 +500,13 @@ def status(state):
             "queue": sorted(data.get("queue") or {}), "recent": (data.get("log") or [])[-8:]}
 
 
-def serve(state, roots, launcher, imports, keys_dir, port=PORT, settings=lambda: {}, notify=lambda text: None, heal=lambda: []):
+def serve(state, roots, launcher, imports, keys_dir, port=PORT, settings=lambda: {}, notify=lambda text: None, heal=lambda: [], upkeep=lambda: None):
     state = Path(state)
     with (state / "lock-listen").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)   # one listener only
         box = []
         listener = Listener(state, roots, run_tag(launcher, settings, state, lambda text: box[0].alert("full run", text)), imports,
-                            settings=settings, notify=notify, heal=heal, later=Markers(launcher, state))
+                            settings=settings, notify=notify, heal=heal, later=Markers(launcher, state), upkeep=upkeep)
         box.append(listener)
         server = http.server.ThreadingHTTPServer(("0.0.0.0", port), listener.handler(token(keys_dir, state)))
         with listener.lock:

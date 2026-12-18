@@ -22,6 +22,7 @@ from PIL import Image
 import engine as e
 import care
 import listen
+import mend
 import more
 import visual
 
@@ -60,7 +61,8 @@ def saved():
 
 
 def managers():
-    """{name: (address, key)} for Sonarr and Radarr when the person connected them. Tag only ever reads from them."""
+    """{name: (address, key)} for Sonarr and Radarr when the person connected them. Tag reads from them; only request and
+    activity change anything there, and only with --confirm."""
     keys = os.environ.get("TAG_KEYS_DIR")
     out = {}
     for name in MANAGERS:
@@ -105,7 +107,7 @@ def sabnzbd():
 
 
 def sabnzbd_get(mode, **query):
-    if mode not in ("queue", "history", "version"):  # reading only
+    if mode not in ("queue", "history", "version", "get_config"):  # reading only
         raise ValueError("Tag only reads from SABnzbd")
     url, key = sabnzbd()
     query = urllib.parse.urlencode({"mode": mode, "output": "json", "apikey": key, **query})
@@ -258,12 +260,14 @@ def setup_report():
     done = bool(config.get("interviewed"))
     topics = {"folders": bool(config.get("roots")), "default_action": bool(config.get("default")), "kinds": "skip" in config,
               "thumbnail_folders": "thumb_folders" in config, "sonarr_radarr": "managers" in config,
+              "app_upkeep": "upkeep" in (config.get("auto") or {}) or ("managers" in config and not config.get("managers")),
               "keys": all(bool(s.key(k)) for k in e.KEY_NAMES)}
     return {"first_run": not config, "interviewed": done,
             "still_to_ask": [] if done else [name for name, settled in topics.items() if not settled],
             "saved": {"folders": config.get("roots") or {}, "default_action": config.get("default"),
                       "kinds_off": config.get("skip") or [], "thumbnail_folders": config.get("thumb_folders") or [],
-                      "sonarr_radarr": config.get("managers") or {}},
+                      "sonarr_radarr": config.get("managers") or {},
+                      "app_upkeep": {k: bool((config.get("auto") or {}).get(k)) for k in ("upkeep", "replace_problems")}},
             "keys_folder": keys, "keys_found": {**{k: bool(s.key(k)) for k in e.KEY_NAMES},
                                                 **{name: bool(keys and e.read_secret(str(Path(keys) / (name + "_api_key")))) for name in (*MANAGERS, "sabnzbd")}},
             "tools": {t: bool(shutil.which(t)) for t in TOOLS}, "listener": listen.status(STATE)}
@@ -1454,7 +1458,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request","match","replace","kept","auto","undo"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request","activity","match","replace","kept","auto","undo"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
@@ -1478,6 +1482,9 @@ def main():
     parser.add_argument("--tvdb",type=int,help="With request: the show's TVDB number")
     parser.add_argument("--profile",help="With request: the quality profile's name, if not the usual one")
     parser.add_argument("--search",action="store_true",help="With request: search for what is missing of a title that is already there")
+    parser.add_argument("--import",dest="import_id",metavar="ID",help="With activity: import this blocked download as the title the app proposes")
+    parser.add_argument("--reject",dest="reject_id",metavar="ID",help="With activity: remove this download, never take that release again, search again")
+    parser.add_argument("--redownload",metavar="PATH",help="With activity: delete this library video through Sonarr or Radarr and search for another copy")
     parser.add_argument("--no-copy",action="store_true",help="With remove: do not keep a copy of what is deleted")
     parser.add_argument("--restore",help="With kept: put this set's files back where they are missing")
     parser.add_argument("--forget",help="With kept: delete this set of copies for good (needs --confirm)")
@@ -1486,6 +1493,8 @@ def main():
     parser.add_argument("--adopt-markers",choices=("on","off"),help="With auto: treat .edl files in Tag's own form as Tag's, so they can be updated")
     parser.add_argument("--quiet",help='With auto: hours when a full run pauses its marker work, as "22:00-07:00", or "off"')
     parser.add_argument("--notify",help='With auto: a command that delivers an alert (the text is added as its last argument), or "off"')
+    parser.add_argument("--upkeep",choices=("on","off"),help="With auto: a plain run and the listener (hourly) also keep Sonarr's and Radarr's Activity in order")
+    parser.add_argument("--replace-problems",choices=("on","off"),help="With auto: an assistant may reject a wrong release or fetch a damaged video again without asking each time")
     parser.add_argument("--daily-summary",choices=("on","off"),help="With auto: one alert a day saying what Tag did")
     parser.add_argument("--older-than",type=int,help="With kept: the sets at least this many days old (delete them with --confirm)")
     parser.add_argument("--run",help="With undo: the run whose files to list or remove")
@@ -1516,7 +1525,8 @@ def main():
             auto["quiet"]=None if args.quiet=="off" else args.quiet
         if args.notify:
             auto["notify"]=None if args.notify=="off" else args.notify
-        for key,value in (("tidy",args.tidy or args.auto),("top_up",args.top_up),("adopt_markers",args.adopt_markers),("daily_summary",args.daily_summary)):
+        for key,value in (("tidy",args.tidy or args.auto),("top_up",args.top_up),("adopt_markers",args.adopt_markers),("daily_summary",args.daily_summary),
+                          ("upkeep",args.upkeep),("replace_problems",args.replace_problems)):
             if value:
                 auto[key]=value=="on"
         if args.full_run_hours is not None:
@@ -1528,15 +1538,18 @@ def main():
         marked=details_done(config["roots"]) if args.details_done and config.get("roots") else None
         return {**({"details_counted_as_done":marked} if marked is not None else {}),"auto":{"tidy":bool(auto.get("tidy")),"top_up":bool(auto.get("top_up")),"adopt_markers":bool(auto.get("adopt_markers")),
                         "full_run_hours":auto.get("full_run_hours") or 0,"quiet":auto.get("quiet") or "off",
-                        "alerts":"on" if auto.get("notify") else "off","daily_summary":bool(auto.get("daily_summary"))},
+                        "alerts":"on" if auto.get("notify") else "off","daily_summary":bool(auto.get("daily_summary")),
+                        "upkeep":bool(auto.get("upkeep")),"replace_problems":bool(auto.get("replace_problems"))},
                 "meaning":{"tidy":"the listener tidies a title's left-behind files before filling it after an import",
                            "top_up":"ordinary runs also add missing details (ratings, cast, trailers) to NFOs that already exist, about weekly per title",
                            "adopt_markers":".edl files in Tag's own form that this copy did not write (the Tag app's) are treated as Tag's and updated",
                            "full_run_hours":"the listener starts a full run of the saved default action this often (0 = never)",
                            "quiet":"hours when a full run pauses its marker work; imports are still handled",
                            "alerts":"the listener runs the person's alert command when something goes wrong (an import fails, the share or the managers stay away)",
-                           "daily_summary":"one alert a day saying what Tag did"}}
-    if args.tidy or args.top_up or args.adopt_markers or args.details_done or args.quiet or args.notify or args.daily_summary or args.full_run_hours is not None:
+                           "daily_summary":"one alert a day saying what Tag did",
+                           "upkeep":"a plain run, and the listener every hour, apply activity's safe repairs in Sonarr and Radarr; the listener alerts about what is left",
+                           "replace_problems":"the person's standing yes: a wrong release may be rejected and a damaged library video fetched again (activity --reject / --redownload) without asking each time"}}
+    if args.tidy or args.top_up or args.adopt_markers or args.details_done or args.quiet or args.notify or args.daily_summary or args.upkeep or args.replace_problems or args.full_run_hours is not None:
         parser.error("Those options belong to auto")
     if args.mode=="kept":
         if sum(x is not None for x in (args.restore,args.forget,args.older_than))>1:
@@ -1596,8 +1609,12 @@ def main():
         if bool(args.tmdb)+bool(args.tvdb)+bool(args.find)!=1 or (args.find and not args.type):
             parser.error("request needs one of: --find NAME with --type movie|show, --tmdb NUMBER, --tvdb NUMBER")
         return more.request(this,args.find,args.type,args.tmdb,args.tvdb,args.profile,args.search,args.confirm and not args.find)
-    if args.auto or args.about or args.find or args.type or args.tmdb or args.tvdb or args.profile or args.search:
-        parser.error("Those options belong to tidy, library or request")
+    if args.mode=="activity":
+        if bool(args.import_id)+bool(args.reject_id)+bool(args.redownload)>1:
+            parser.error("activity takes one of --import, --reject, --redownload at a time")
+        return mend.activity(this,args.confirm,args.import_id,args.reject_id,args.redownload)
+    if args.auto or args.about or args.find or args.type or args.tmdb or args.tvdb or args.profile or args.search or args.import_id or args.reject_id or args.redownload:
+        parser.error("Those options belong to tidy, library, request or activity")
     if args.mode=="upcoming":
         return upcoming(args.days or 7)
     if args.mode=="downloads":
@@ -1623,14 +1640,14 @@ def main():
                         chosen[name]=value.rstrip("/")
                 save_config({**config,"managers":chosen})
             return {"managers":managers_report(),"listener":listen.status(STATE),
-                    "note":"Tag only reads from Sonarr, Radarr and SABnzbd. Each key goes in its key_file, one line, never in chat."}
+                    "note":"Tag reads from Sonarr, Radarr and SABnzbd; only request and activity change anything in Sonarr or Radarr, with --confirm. Each key goes in its key_file, one line, never in chat."}
         if not config.get("roots"):
             return {"setup_required":True,"paths":"Movie and/or TV parent folders"}
         secret=listen.token(os.environ.get("TAG_KEYS_DIR"),STATE)
         listen.serve(STATE,lambda:saved().get("roots") or {},BASE/"run",manager_imports,os.environ.get("TAG_KEYS_DIR"),args.port,
                      settings=lambda:saved().get("auto") or {},
                      notify=lambda text:care.alert((saved().get("auto") or {}).get("notify"),text),
-                     heal=lambda:care.heal(this,secret,args.port))
+                     heal=lambda:care.heal(this,secret,args.port),upkeep=lambda:mend.activity(this,True))
         return {"listener":"stopped"}
     if args.sonarr or args.radarr or args.sabnzbd or args.done:
         parser.error("--sonarr, --radarr and --sabnzbd belong to managers, --done to setup")
@@ -1744,7 +1761,7 @@ if __name__=="__main__":
         (STATE/"stop-request").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
         print(json.dumps({"stop":"requested","note":"The run ends after the title it is working on"},indent=2))
         sys.exit(0)
-    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"],["health"],["library"],["news"],["request"],["undo"]) or (sys.argv[1:2]==["auto"] and "--details-done" not in sys.argv) or sys.argv[1:] in (["settings"],["doctor"],["kept"]):  # they need no library lock, so they answer during a run too
+    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"],["health"],["library"],["news"],["request"],["activity"],["undo"]) or (sys.argv[1:2]==["auto"] and "--details-done" not in sys.argv) or sys.argv[1:] in (["settings"],["doctor"],["kept"]):  # they need no library lock, so they answer during a run too
         try:
             print(json.dumps(main(),ensure_ascii=False,indent=2))
         except (ValueError,OSError,e.TagError) as err:
@@ -1763,7 +1780,15 @@ if __name__=="__main__":
                 SIDE=True
             if sys.argv[1:2]!=["thumbs"] and not SIDE:
                 (STATE/"stop-request").unlink(missing_ok=True)  # an old request must not end a new run
+            upkeep=None
+            if not sys.argv[1:] and (saved().get("auto") or {}).get("upkeep") and managers():  # a plain run looks after the apps first
+                try:
+                    upkeep=mend.activity(sys.modules[__name__],True)
+                except Exception as err:
+                    upkeep={"action":"activity","problem":str(err)[:160]}
             result=main()
+            if upkeep:
+                result["activity"]=upkeep
             print(json.dumps(result,ensure_ascii=False,indent=2))
             if result.get("summary",{}).get("issues"):
                 sys.exit(1)
