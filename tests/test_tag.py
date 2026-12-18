@@ -280,7 +280,8 @@ class Fixture(unittest.TestCase):
         shows=[str(self.tv/name) for name in ("Example","Other")]
         (self.tv/"Other").mkdir()
         worker=listen.Listener(tag.STATE,lambda:self.roots,lambda folder:ran.append(folder) or ("done","2 files made"),lambda since:[],
-                               clock=lambda:now[0],later=later)
+                               clock=lambda:now[0],later=later,busy=lambda:busy[0])
+        busy=[False]
         worker.step()
         worker.add(shows[0]); worker.add(str(self.title))
         now[0]+=listen.SETTLE+1
@@ -293,6 +294,15 @@ class Fixture(unittest.TestCase):
         self.assertEqual(worker.step(),(shows[1],"done"))
         self.assertEqual((events[-1],ran[-1]),(("start",shows[0]),shows[1]))         # another show: the markers carry on
         self.assertIsNone(worker.step())
+        busy[0]=True                                                                 # someone starts a run (trailers, a full run)
+        self.assertIsNone(worker.step())
+        self.assertEqual((events[-1],worker.marking),(("stop",),None))               # markers stand back at once
+        self.assertIsNone(worker.step())
+        self.assertEqual(events[-1],("stop",))                                       # and do not start again while it works
+        self.assertIn(listen.MARKERS+shows[0],worker.data["queue"])
+        busy[0]=False
+        self.assertIsNone(worker.step())
+        self.assertEqual(events[-1],("start",shows[0]))                              # afterwards they carry on
         later.result=("done","3 files made")
         worker.step()
         self.assertEqual((events[-1],list(worker.data["queue"])),(("start",shows[1]),[listen.MARKERS+shows[1]]))
@@ -1543,6 +1553,22 @@ class Trailers(unittest.TestCase):
         listed=self.cli("remove","--kind","trailer","--movies",str(self.movies))
         self.assertIn("trailer.mp4",json.dumps(listed))
         self.assertEqual(self.cli("audit","--movies",str(self.movies))["summary"]["movie"],1)                     # still one movie, not two videos
+
+class MarkersLast(unittest.TestCase):
+    setUp=Fixture.setUp
+
+    def test_background_markers_never_hold_the_run_lock(self):
+        import fcntl,listen
+        self.assertFalse(listen.running(tag.STATE))
+        with (tag.STATE/"lock-markers").open("a") as behind:
+            fcntl.flock(behind,fcntl.LOCK_EX|fcntl.LOCK_NB)                          # markers are being made behind everything
+            self.assertFalse(listen.running(tag.STATE))                              # a run can start: nothing waits for them
+            with (tag.STATE/"lock").open("a") as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        script=(Path(tag.__file__)).read_text()
+        self.assertIn('"lock-markers" if behind else "lock"',script)
+        self.assertIn('"--background"',Path(listen.__file__).read_text())
+
 
 class ListenerStart(unittest.TestCase):
     setUp=Fixture.setUp

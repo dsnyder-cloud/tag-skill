@@ -73,8 +73,8 @@ def hook_folder(roots, payload):
 
 class Listener:
     def __init__(self, state, roots, run, imports, clock=time.time, settings=lambda: {}, notify=lambda text: None,
-                 heal=lambda: [], shares=shares, reconnect=reconnect, later=None, upkeep=lambda: None):
-        self.upkeep = upkeep
+                 heal=lambda: [], shares=shares, reconnect=reconnect, later=None, upkeep=lambda: None, busy=lambda: False):
+        self.upkeep, self.busy = upkeep, busy   # busy: another Tag run is working; markers stand back until it is done
         self.later, self.marking = later, None   # later: starts, checks and stops a markers run that works in the background
         self.settings, self.notify, self.heal, self.shares, self.reconnect = settings, notify, heal, shares, reconnect
         self.file, self.roots, self.run, self.imports, self.clock = Path(state) / "listen.json", roots, run, imports, clock
@@ -254,13 +254,16 @@ class Listener:
             result = self.later.poll()
             if result:
                 self.marked(*result)
+        busy = bool((self.marking or any(key.startswith(MARKERS) for key in self.data["queue"])) and self.busy())
         with self.lock:
             due = sorted((entry["due"], folder) for folder, entry in self.data["queue"].items() if entry["due"] <= now)
             ready = [row for row in due if not row[1].startswith(MARKERS)]
+            if busy and self.marking:   # markers always come last: a run that started meanwhile gets the computer to itself
+                self.pause_markers(now, "another run")
             if not ready:
-                # Nothing new to fill in: markers for one show at a time, in the background.
+                # Nothing new to fill in and nothing else running: markers for one show at a time, behind everything.
                 waiting = [row[1] for row in due if row[1].startswith(MARKERS)]
-                if waiting and not self.marking and self.later:
+                if waiting and not self.marking and self.later and not busy:
                     if Path(waiting[0][len(MARKERS):]).is_dir():
                         self.marking = waiting[0]
                         self.later.start(waiting[0][len(MARKERS):])
@@ -315,10 +318,10 @@ class Listener:
             self.alert("import " + folder, "could not handle an import\n%s\n%s" % (folder, detail or "no reason given"))
         return folder, outcome
 
-    def pause_markers(self, now):
+    def pause_markers(self, now, why="an import"):
         self.later.stop()
         self.data["queue"][self.marking] = {"due": now, "tries": 0}
-        self.note("markers paused for an import: " + self.marking[len(MARKERS):])
+        self.note("markers paused for %s: %s" % (why, self.marking[len(MARKERS):]))
         self.marking = None
 
     def marked(self, outcome, detail):
@@ -451,7 +454,7 @@ class Markers:
 
     def start(self, folder):
         self.out, self.err = (self.state / "markers-run.json").open("w"), (self.state / "markers-run.err").open("w")
-        self.job = subprocess.Popen([str(self.launcher), "markers", "--target", folder, "--priority"], stdout=self.out, stderr=self.err)
+        self.job = subprocess.Popen([str(self.launcher), "markers", "--target", folder, "--background"], stdout=self.out, stderr=self.err)
 
     def poll(self):
         if self.job is None or self.job.poll() is None:
@@ -485,6 +488,16 @@ class Markers:
             self.job = None
 
 
+def running(state):
+    """True while a Tag run (a full run, trailers, anything a person started) is working."""
+    with (Path(state) / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+    return False
+
+
 def status(state):
     try:
         data = json.loads((Path(state) / "listen.json").read_text())
@@ -506,7 +519,7 @@ def serve(state, roots, launcher, imports, keys_dir, port=PORT, settings=lambda:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)   # one listener only
         box = []
         listener = Listener(state, roots, run_tag(launcher, settings, state, lambda text: box[0].alert("full run", text)), imports,
-                            settings=settings, notify=notify, heal=heal, later=Markers(launcher, state), upkeep=upkeep)
+                            settings=settings, notify=notify, heal=heal, later=Markers(launcher, state), upkeep=upkeep, busy=lambda: running(state))
         box.append(listener)
         server = http.server.ThreadingHTTPServer(("0.0.0.0", port), listener.handler(token(keys_dir, state)))
         with listener.lock:

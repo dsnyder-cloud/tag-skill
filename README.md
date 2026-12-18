@@ -205,7 +205,9 @@ The listener also looks after itself: if this computer's address changes it corr
 webhook in Sonarr and Radarr, and on a Mac it reconnects the media share when that drops.
 
 An import is handled right away even when a full run is in progress: Tag does the new title
-beside the full run, which carries on.
+beside the full run, which carries on. Skip markers take the longest, so the listener makes them
+last, behind everything else: whatever you start goes ahead at once, and the markers stand back
+until it is done.
 
 Tag reads from these apps. The exceptions are adding a title or starting a search, and the
 upkeep described above; both happen only when you ask and confirm, or after you turned upkeep

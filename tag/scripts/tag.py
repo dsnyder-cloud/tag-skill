@@ -30,6 +30,7 @@ import visual
 BASE = Path(__file__).resolve().parents[2]
 STATE = BASE / ".state"
 CONFIG = STATE / "local.json"
+KIND = ""       # which progress file this run writes: "" (the main run), "-priority" or "-markers"
 SIDE = False   # True in a priority run that works beside a full run: its own progress file, and it leaves the shared scan memory alone
 MODES = ("audit", "fill", "logos", "markers", "complete", "enrich")
 TOOLS = ("ffmpeg", "ffprobe", "fpcalc")
@@ -1404,7 +1405,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
     key=hashlib.sha256(json.dumps(roots,sort_keys=True).encode()).hexdigest()[:20]
     state=STATE/key
     report={"action":mode,"roots":roots,"titles":[],"issues":[]}
-    progress=Progress(mode,roots,target,"-priority" if SIDE else "")
+    progress=Progress(mode,roots,target,KIND or ("-priority" if SIDE else ""))
     with contextlib.closing(Library(root=roots.get("movie",state/"disabled"),tv_root=roots.get("tv",False),
                                    data_dir=state,auto_fetch=False,services=provider or services())) as app:
         app.resolved={}
@@ -1636,11 +1637,14 @@ def main():
     parser.add_argument("--done",action="store_true",help="With setup: the first-run questions have all been asked")
     parser.add_argument("--kind",action="append",choices=tuple(REMOVE_KINDS),help="With remove: what to remove. Repeat for more")
     parser.add_argument("--confirm",action="store_true",help="With remove: really delete. Without it the files are only listed")
+    parser.add_argument("--background",action="store_true",help="With markers and --target: work behind everything else; no other run ever waits for it")
     parser.add_argument("--priority",action="store_true",help="With an action and --target: run now, beside a full run if one is going")
     parser.add_argument("--fast",action="store_true",help="Fingerprint the first 240 and last 150 seconds instead of 600 each")
     parser.add_argument("--full",action="store_true",help="Open every title folder again, including unchanged ones")
     parser.add_argument("--workers",type=int,choices=(1,2),default=2,help="Parallel fingerprint readers")
     args=parser.parse_args()
+    if args.background and (not args.target or args.mode!="markers" or args.priority):
+        parser.error("--background belongs to markers with --target")
     if args.priority and (not args.target or args.mode not in ("fill","complete","markers","tidy","match","replace")):
         parser.error("--priority goes with fill, complete, markers, tidy, match or replace and a --target")
     if args.fast and args.mode not in ("complete","markers"):
@@ -1897,6 +1901,10 @@ if __name__=="__main__":
             side=progress_report("-priority")
             if side.get("running"):
                 result["priority"]=side   # a new import being handled beside the full run
+        if progress_paths("-markers")[0].exists():
+            side=progress_report("-markers")
+            if side.get("running"):
+                result["markers_behind"]=side   # one show's markers, made behind everything else; nothing waits for it
         if (STATE/"listen.json").exists():
             result["listener"]=listen.status(STATE)
             if (STATE/"listener-paused").exists():
@@ -1921,15 +1929,19 @@ if __name__=="__main__":
         sys.exit(0)
     try:
         # Thumbnails for extra folders touch nothing a library run uses, so they have their own lock.
-        with (STATE/("lock-thumbs" if sys.argv[1:2]==["thumbs"] else "lock")).open("a") as lock, (STATE/"lock-priority").open("a") as side:
+        # Markers made behind everything else have their own lock too: they never hold up a run, an import or trailers.
+        behind="--background" in sys.argv
+        with (STATE/("lock-thumbs" if sys.argv[1:2]==["thumbs"] else "lock-markers" if behind else "lock")).open("a") as lock, (STATE/"lock-priority").open("a") as side:
             try:
                 fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                if behind:
+                    SIDE,KIND=True,"-markers"
             except OSError:
                 if "--priority" not in sys.argv:
                     raise
                 # A full run is going. One priority run at a time may work beside it, on its one title.
                 fcntl.flock(side,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                SIDE=True
+                SIDE,KIND=True,"-priority"
             if sys.argv[1:2]!=["thumbs"] and not SIDE:
                 (STATE/"stop-request").unlink(missing_ok=True)  # an old request must not end a new run
             woke=wake_listener() if not sys.argv[1:] else None
