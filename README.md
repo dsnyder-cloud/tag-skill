@@ -6,7 +6,8 @@ when you ask in plain words. It has several parts, and **you use only the ones y
 | Part | What it does | Needs |
 |---|---|---|
 | **Fill in what's missing** | Details (`.nfo`), posters, backgrounds, banners, season posters, episode pictures and clear logos for every movie, show and episode | Three free keys |
-| **Intro and credit markers** | `.edl` files for TV episodes, found by listening to the episodes and reading the title and credit frames on your Mac | Nothing extra |
+| **Intro and credit markers** | `.edl` files for TV episodes, found by listening to the episodes and reading the title and credit frames on your Mac. The slowest part, so it always goes last and never holds anything else up | Nothing extra |
+| **Trailers** (off until you ask) | Each movie's and show's trailer saved beside it as `trailer.mp4` | A small extra download of tools |
 | **Thumbnails for other videos** | A small hidden 16:9 picture beside each video in folders of home videos or clips | Nothing extra |
 | **Housekeeping** | A health check of the folders, tidying files left behind when a video is replaced, and removing a whole kind of file | Nothing extra |
 | **Sonarr, Radarr and SABnzbd** | Answers about your library, what's on, what's downloading and what's new; adding a title; running Tag by itself when something is imported; keeping the apps' Activity in order when downloads get stuck | Those apps and their keys |
@@ -27,10 +28,14 @@ The first time you use it, the assistant asks which parts you want and sets up o
 **Trailers, if you want them.** Say "download trailers too" and Tag saves each movie's and
 show's trailer beside it as `trailer.mp4`, from the link already in its details. It is off
 unless you ask, takes about 30 to 60 MB a title, and fetches a few dozen per run so a big
-library fills in over some days. The link stays in the details file, so a player can fall back
-to it. Run `./trailer-tools-mac.sh` once to add the downloader (and again if trailers stop
-arriving: it updates it). If YouTube starts turning downloads away, you can let Tag use a
-browser you're signed in to ("use my Chrome sign-in for trailers"); that is off unless you ask.
+library fills in over some days; "download every missing trailer now" fetches them all in one
+go, beside whatever else Tag is doing. New titles get theirs when they are imported. The link
+stays in the details file, so a player can fall back to it, and a trailer you already have is
+never replaced. Run `./trailer-tools-mac.sh` once to add the downloader (and again if trailers stop
+arriving: it updates it). After several dozen downloads in a day YouTube tends to turn further
+ones away, and age-restricted trailers need a sign-in. For both you can let Tag use a browser
+you're signed in to ("use my Chrome sign-in for trailers"). That is off unless you ask, because
+the downloads then run under your own account; Tag still tries each trailer without it first.
 
 Once in a while a title has no background picture on any of the three sites. Some players hide
 a title without one, so Tag then saves a plain background that says "No fanart available" in
@@ -104,11 +109,15 @@ Terminal to paste its location):
 - "Run tag markers on my TV folder." Adds intro and credit markers. This reads every episode,
   so a large library takes hours the first time.
 - "Run tag complete." Fill and markers together: details and artwork for everything first,
-  then the markers.
+  then the markers. Once it reaches the markers it steps aside: anything else you ask for
+  starts at once and the markers wait for it.
+- "Download the trailers too." Turns trailers on (see above). "Download every missing trailer
+  now" fetches them all without waiting for the next runs.
 - "Save those folders and make complete my default." After that, just "run tag" does it.
 - "Make thumbnails for the videos in /Volumes/Media/Home Videos, and remember that folder."
 - "How is tag doing?" Works while a long run is going, without interrupting it.
-- "Stop tag." The run finishes the title it is on, then stops cleanly.
+- "Stop tag." Whatever is running finishes the title (for markers, the season) it is on, then
+  stops cleanly. A run you start afterwards is not affected.
 - "Don't fill banners or posters from now on." Everything is on to begin with; Tag remembers
   what you turn off and stops making and reporting it.
 - "Remove all banners." Tag lists how many files it found and deletes them only after you say
@@ -174,8 +183,8 @@ is nothing importing?") and Tag compares each app's Activity with what is really
 
 It repairs three things, none of which can lose anything: it clears downloads that are already
 in your library, clears failed downloads the app will never handle, and imports a blocked
-download when the release's own name is the title the app expects. Everything else it shows
-you. A download that turns out to be a different film can be thrown away and searched for
+download when the release's own name is the title the app expects (a name that only leaves
+the subtitle off counts, as long as the year agrees). Everything else it shows you. A download that turns out to be a different film can be thrown away and searched for
 again, and so can a library video that is damaged; both wait for your yes.
 
 Say "keep Sonarr and Radarr in order by yourself" and Tag does the safe repairs on every run
@@ -246,7 +255,9 @@ your folders.
 - `run` is the launcher. `./run doctor` checks tools and keys, `./run settings` shows saved
   choices, `./run progress` reports on a run in progress, `./run stop` ends one cleanly after its current
   title, `./run kinds --off banner` stops one kind being filled, `./run remove --kind banner` lists one
-  kind of file (add `--confirm` to delete them), and
+  kind of file (add `--confirm` to delete them), `./run activity` compares Sonarr's and Radarr's
+  Activity with the library, `./run trailers` fetches every missing trailer once
+  `./run kinds --on trailer` has turned them on, and
   the actions are `audit`, `fill`,
   `logos`, `markers`, `complete`, `enrich` and `thumbs`:
 
@@ -259,6 +270,10 @@ your folders.
   folder"` limits a run to one title, `--full` opens every folder again, and `--fast` (with
   `markers` or `complete`) listens to shorter stretches of each episode.
 - Output is JSON. An exit status of 1 means there were issues to read, not that nothing was done.
+- One run at a time works on details and artwork. Marker work and `./run trailers` each have a
+  lane of their own, so they never keep another run out: a full run moves to the markers lane
+  when it gets that far, marker work pauses while any other run is going, and `./run progress`
+  shows the three side by side.
 - Saved choices, scan history, sound fingerprints and backups live in `.state`; tools in
   `.runtime`; keys in `keys`. None of them are in Git. Keys can also come from the files named
   by `TMDB_API_KEY_FILE`, `TVDB_API_KEY_FILE` and `FANART_API_KEY_FILE`, or a folder named by
