@@ -505,6 +505,17 @@ class Library(e.App):
 
     def auto_art(self, movie_id, kind, season=None, episode=None):
         """Banners carry lettering. Providers also file sister shows and alternate titles, so read them first."""
+        if kind=="fanart":
+            found=super().auto_art(movie_id, kind, season, episode)
+            if found is not False:
+                return found
+            # No provider has a background (rare). A plain one that says so keeps the title visible in players
+            # that hide titles without one; it is replaced when a real picture turns up.
+            if not self.save_art(movie_id, kind, visual.stand_in_fanart(), create_only=True):
+                return "exists"
+            movie=self.get(movie_id)
+            stand_ins({str(self.item_root(movie)/movie["folder"]):time.time()})
+            return True
         if kind not in ("banner","season-banner") or not visual.reader():
             return super().auto_art(movie_id, kind, season, episode)
         movie = self.get(movie_id)
@@ -556,6 +567,47 @@ class Library(e.App):
                 raise
         self.resolved[m["id"]] = value
         return value
+
+
+def stand_ins(add=None, drop=None):
+    """{title folder: when last looked at} for backgrounds Tag made because no provider had one."""
+    path=STATE/"stand-ins.json"
+    try:
+        known=json.loads(path.read_text())
+    except (OSError,ValueError):
+        known={}
+    if add or drop:
+        known.update(add or {})
+        for place in drop or ():
+            known.pop(place,None)
+        temp=path.with_suffix(".new")
+        temp.write_text(json.dumps(known,ensure_ascii=False,indent=1))
+        temp.replace(path)
+    return known
+
+
+def replace_stand_in(app, m, place, known, now=None):
+    """A real background for a title that has Tag's plain one: asked for at most once a day. True when it was replaced."""
+    now=now or time.time()
+    picture=Path(place)/e.FANART_NAME
+    if not visual.is_stand_in(picture):   # the person put in their own, or removed it
+        stand_ins(drop=[place])
+        known.pop(place,None)
+        return False
+    if now-known.get(place,0)<86400:
+        return False
+    known[place]=now
+    stand_ins(add={place:now})
+    try:
+        options=app.art_options(m["id"],"fanart",refresh=True)["candidates"]
+        if not options:
+            return False
+        app.save_art(m["id"],"fanart",app.services.download_fanart(options[0]["url"]))
+    except (e.TagError,OSError):
+        return False
+    stand_ins(drop=[place])
+    known.pop(place,None)
+    return True
 
 
 def usable(p):
@@ -1411,6 +1463,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
                     for show,season,videos,due in app.intro_seasons(time.time()):
                         counts["due"][show["id"]]=counts["due"].get(show["id"],0)+len(due)
                     progress.write(force=True,episodes={"total":sum(counts["due"].values()),"done":0,"began":time.time()})
+            plain=stand_ins()
             for m in items:
                 if stop_requested():
                     report["stopped"]="Stopped on request before "+m["folder"]
@@ -1418,6 +1471,8 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
                 progress.write(force=True,current=m["folder"])
                 try:
                     place=str(app.item_root(m)/m["folder"])
+                    if step=="fill" and place in plain and "fanart" not in app.skip and replace_stand_in(app,m,place,plain):
+                        report.setdefault("fanart_found_later",[]).append(place)
                     record=app.folder_cache["new"].get(place) or {}
                     row=record.get("row") if place in app.folder_cache["hits"] else None
                     waiting=[name for name in row["missing"] if not (step=="fill" and name.endswith(".edl"))] if row else []  # markers are not fill's work
@@ -1467,6 +1522,8 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
     progress.write(force=True,stage="finished",current=None)
     if target and not report["titles"]:
         report["issues"].append("Target not found or skipped")
+    if stand_ins():
+        report["no_fanart"]=sorted(stand_ins())   # titles carrying Tag's plain background: the person may want to add a picture
     rows=report["titles"]
     report["summary"]={k:sum(r["type"]==k for r in rows) for k in ("movie","tv")}
     report["summary"].update(episodes=sum(r["videos"] for r in rows if r["type"]=="tv"),

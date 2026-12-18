@@ -1404,6 +1404,47 @@ class Upkeep(unittest.TestCase):
         self.assertEqual(len([x for x in told if "need a look" in x]),1)       # one alert for one set of problems
         self.assertTrue(any("upkeep: 2 repair" in line for line in listener.data["log"]))
 
+class StandInFanart(unittest.TestCase):
+    setUp=Fixture.setUp
+
+    def test_no_background_anywhere_gets_a_plain_one_until_a_real_one_turns_up(self):
+        place=str(self.title)
+        picture=self.title/"fanart.jpg"
+        buffer=io.BytesIO()
+        Image.new("RGB",(1920,1080),(200,10,10)).save(buffer,"JPEG")
+        real=buffer.getvalue()
+        offers={"candidates":[],"sources":{"TMDB":{}}}
+        with tag.contextlib.closing(tag.Library(root=self.movies,tv_root=False,data_dir=tag.STATE,auto_fetch=False)) as app, \
+             patch.object(tag.e.App,"art_options",side_effect=lambda *a,**k:offers), \
+             patch.object(tag.e.Services,"download_fanart",return_value=real):
+            app.scan()
+            m=app._all()[0]
+            self.assertIs(app.auto_art(m["id"],"fanart"),True)
+            self.assertTrue(tag.visual.is_stand_in(picture))
+            with Image.open(picture) as made:
+                self.assertEqual(made.size,(1920,1080))
+            self.assertEqual(list(tag.stand_ins()),[place])
+            known=tag.stand_ins()
+            self.assertFalse(tag.replace_stand_in(app,m,place,known,now=known[place]+60))       # asked once a day at most
+            self.assertFalse(tag.replace_stand_in(app,m,place,known,now=known[place]+90000))    # still nothing to be had
+            offers["candidates"]=[{"id":"x","url":"https://image.tmdb.org/x.jpg"}]
+            self.assertTrue(tag.replace_stand_in(app,m,place,known,now=known[place]+90000))
+            self.assertEqual(picture.read_bytes(),real)
+            self.assertEqual(tag.stand_ins(),{})
+            # A picture the person put in themselves is theirs: the record is dropped and nothing is replaced.
+            picture.write_bytes(tag.visual.stand_in_fanart())
+            tag.stand_ins(add={place:0})
+            picture.write_bytes(real)
+            self.assertFalse(tag.replace_stand_in(app,m,place,tag.stand_ins(),now=10**10))
+            self.assertEqual(tag.stand_ins(),{})
+            # A provider that could not be asked is an error, not "none": no plain picture then.
+            picture.unlink()
+            app.get(m["id"])
+            with patch.object(tag.e.App,"auto_art",side_effect=tag.e.TagError("down",503)):
+                with self.assertRaises(tag.e.TagError):
+                    app.auto_art(m["id"],"fanart")
+            self.assertFalse(picture.exists())
+
 class ListenerStart(unittest.TestCase):
     setUp=Fixture.setUp
 

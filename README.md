@@ -24,6 +24,11 @@ alone. Some examples:
 
 The first time you use it, the assistant asks which parts you want and sets up only those.
 
+Once in a while a title has no background picture on any of the three sites. Some players hide
+a title without one, so Tag then saves a plain background that says "No fanart available" in
+its top right corner ([example](docs/no-fanart-example.jpg)), tells you which titles got one,
+and swaps in a real picture if one appears later. Your own picture is never replaced.
+
 When Tag adds files it only adds what is missing. It never replaces a file you already have and
 never changes or uploads your videos. Anything that deletes or changes something (removing a
 kind of file, tidying, adding a title to Sonarr or Radarr) is listed first and done only after

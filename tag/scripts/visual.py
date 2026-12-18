@@ -385,3 +385,40 @@ def detect_credits(path,duration):
         if len(group)>=3 and sum(t-group[0]<3 for t in group)>=2 and group[0]<=hit+1 and group[-1]>=hit-.8 and duration-group[0]>=5:
             return round(group[0],2)
     return None
+
+
+STAND_IN_MARK = b"tag-skill:no-fanart"
+
+
+def stand_in_fanart(size=(1920, 1080)):
+    """A plain background for a title no provider has a picture for, saying so in the top right corner. Players that
+    hide titles without a background then still show it, and the person sees that one is wanted. JPEG bytes."""
+    import io
+    from PIL import Image, ImageDraw, ImageFont
+    width, height = size
+    picture = Image.new("RGB", size, (24, 30, 38))
+    draw = ImageDraw.Draw(picture)
+    for y in range(height):   # a little lighter towards the top, so it does not read as a blank screen
+        shade = 1 - y / height
+        draw.line([(0, y), (width, y)], fill=(24 + int(14 * shade), 30 + int(16 * shade), 38 + int(20 * shade)))
+    edge, top = round(width * 0.05), round(height * 0.075)
+    lines = (("No fanart available", round(height / 21), (236, 240, 244)),
+             ("No background picture was found for this title.", round(height / 36), (168, 178, 190)),
+             ("Add your own as fanart.jpg in its folder.", round(height / 36), (168, 178, 190)))
+    for text, points, colour in lines:
+        font = ImageFont.load_default(size=points)
+        box = draw.textbbox((0, 0), text, font=font)
+        draw.text((width - edge - (box[2] - box[0]), top), text, font=font, fill=colour)
+        top += round(points * 1.55)
+    out = io.BytesIO()
+    picture.save(out, "JPEG", quality=90, comment=STAND_IN_MARK)
+    return out.getvalue()
+
+
+def is_stand_in(path):
+    """True for a background this skill made because none existed (the marker sits in the first bytes of the file)."""
+    try:
+        with open(path, "rb") as handle:
+            return STAND_IN_MARK in handle.read(4096)
+    except OSError:
+        return False
