@@ -675,7 +675,8 @@ def _fetch_trailers(app,items,report,rows,progress,limit):
             row["created"]=row["created"]+[trailers.NAME]
             row.pop("unchanged",None)
             progress.made([saved])
-    found=trailers.fetch(titles,STATE,limit,stop_requested,note)
+    browser=(saved().get("auto") or {}).get("trailer_sign_in")
+    found=trailers.fetch(titles,STATE,limit,stop_requested,note,browser=browser if browser in trailers.BROWSERS else None)
     report["trailers"]={**found,"saved":len(found["saved"])}
 
 
@@ -1702,6 +1703,7 @@ def main():
     parser.add_argument("--folder",action="append",help="With thumbs: an extra video folder. Repeat for more")
     parser.add_argument("--save",action="store_true",help="With thumbs: remember the given folders")
     parser.add_argument("--limit",type=int,help="With trailers: fetch at most this many now")
+    parser.add_argument("--trailer-sign-in",choices=(*trailers.BROWSERS,"off"),help="With auto: when the video site asks for a sign-in or turns trailer downloads away, use this browser's sign-in (off = never)")
     parser.add_argument("--trailers-per-run",type=int,help="With auto: the most trailers an ordinary run fetches (default 40, 0 for no limit)")
     parser.add_argument("--off",action="append",choices=(*FILL_KINDS,*OPTIONAL_KINDS),help="With kinds: stop making this kind. Repeat for more")
     parser.add_argument("--on",action="append",choices=(*FILL_KINDS,*OPTIONAL_KINDS),help="With kinds: make this kind again. Repeat for more")
@@ -1769,6 +1771,8 @@ def main():
                           ("upkeep",args.upkeep),("replace_problems",args.replace_problems)):
             if value:
                 auto[key]=value=="on"
+        if args.trailer_sign_in:
+            auto["trailer_sign_in"]=None if args.trailer_sign_in=="off" else args.trailer_sign_in
         if args.trailers_per_run is not None:
             if args.trailers_per_run<0:
                 parser.error("--trailers-per-run is 0 (no limit) or more")
@@ -1784,7 +1788,7 @@ def main():
                         "full_run_hours":auto.get("full_run_hours") or 0,"quiet":auto.get("quiet") or "off",
                         "alerts":"on" if auto.get("notify") else "off","daily_summary":bool(auto.get("daily_summary")),
                         "upkeep":bool(auto.get("upkeep")),"replace_problems":bool(auto.get("replace_problems")),
-                        "trailers_per_run":auto.get("trailers_per_run",TRAILERS_PER_RUN)},
+                        "trailers_per_run":auto.get("trailers_per_run",TRAILERS_PER_RUN),"trailer_sign_in":auto.get("trailer_sign_in") or "off"},
                 "meaning":{"tidy":"the listener tidies a title's left-behind files before filling it after an import",
                            "top_up":"ordinary runs also add missing details (ratings, cast, trailers) to NFOs that already exist, about weekly per title",
                            "adopt_markers":".edl files in Tag's own form that this copy did not write (the Tag app's) are treated as Tag's and updated",
@@ -1792,10 +1796,11 @@ def main():
                            "quiet":"hours when a full run pauses its marker work; imports are still handled",
                            "alerts":"the listener runs the person's alert command when something goes wrong (an import fails, the share or the managers stay away)",
                            "daily_summary":"one alert a day saying what Tag did",
+                           "trailer_sign_in":"off, or a browser whose sign-in to the video site is used when a trailer download is refused or needs a sign-in; the person's own account, so only at their request",
                            "trailers_per_run":"when trailers are turned on in kinds: the most an ordinary run downloads (0 = no limit); ./run trailers fetches all",
                            "upkeep":"a plain run, and the listener every hour, apply activity's safe repairs in Sonarr and Radarr; the listener alerts about what is left",
                            "replace_problems":"the person's standing yes: a wrong release may be rejected and a damaged library video fetched again (activity --reject / --redownload) without asking each time"}}
-    if args.tidy or args.top_up or args.adopt_markers or args.details_done or args.quiet or args.notify or args.daily_summary or args.upkeep or args.replace_problems or args.trailers_per_run is not None or args.full_run_hours is not None:
+    if args.tidy or args.top_up or args.adopt_markers or args.details_done or args.quiet or args.notify or args.daily_summary or args.upkeep or args.replace_problems or args.trailers_per_run is not None or args.trailer_sign_in or args.full_run_hours is not None:
         parser.error("Those options belong to auto")
     if args.mode=="kept":
         if sum(x is not None for x in (args.restore,args.forget,args.older_than))>1:

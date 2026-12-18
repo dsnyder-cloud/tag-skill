@@ -887,7 +887,7 @@ class Fixture(unittest.TestCase):
         with Picture.open(poster) as now:
             self.assertEqual((now.format,now.size),("JPEG",(50,75)))
         self.assertEqual(len(tag.kept()["sets"]),1)
-        off={"quiet":"off","alerts":"off","daily_summary":False,"upkeep":False,"replace_problems":False,"trailers_per_run":40}
+        off={"quiet":"off","alerts":"off","daily_summary":False,"upkeep":False,"replace_problems":False,"trailers_per_run":40,"trailer_sign_in":"off"}
         self.assertEqual(self.cli("auto")["auto"],{"tidy":False,"top_up":False,"adopt_markers":False,"full_run_hours":0,**off})
         self.cli("tidy","--auto","on")
         saved=self.cli("auto","--top-up","on","--adopt-markers","on","--full-run-hours","24")["auto"]
@@ -1514,6 +1514,32 @@ class Trailers(unittest.TestCase):
             self.assertEqual((len(capped["saved"]),capped["waiting"]),(2,1))
         with patch.object(trailers,"tools",return_value=(None,None)):
             self.assertIn("trailer-tools",trailers.fetch(titles,tag.STATE)["setup_required"])
+
+    def test_sign_in_is_used_only_when_chosen_and_needed(self):
+        import trailers
+        calls=[]
+        def get(link,work,browser=None):
+            calls.append(browser)
+            if browser is None and len([c for c in calls if c is None])>1:
+                return None,"Sign in to confirm you're not a bot"
+            made=Path(work)/"trailer.mp4"; made.write_bytes(b"video")
+            return made,""
+        run=lambda titles,browser:trailers.fetch(titles,tag.STATE,sleep=lambda s:None,get=get,check=lambda p:("h264","aac",120.0),browser=browser)
+        with patch.object(trailers,"tools",return_value=("yt-dlp",None)):
+            out=run(self.titles(5),"chrome")
+        # first one plain; then two refused and retried signed in; after that signed in from the start
+        self.assertEqual(calls,[None,None,"chrome",None,"chrome","chrome","chrome"])
+        self.assertEqual((len(out["saved"]),out["signed_in"],out["not_available"]),(5,4,[]))
+        self.assertIn("--cookies-from-browser",str(trailers.download.__code__.co_consts))
+        captured=[]
+        fake=lambda command,**k:captured.append(command) or types.SimpleNamespace(returncode=1,stderr="ERROR: no",stdout="")
+        with patch.object(trailers,"tools",return_value=("yt-dlp",None)):
+            trailers.download("https://youtu.be/x",str(self.movies),run=fake,browser="not-a-browser; rm")
+            trailers.download("https://youtu.be/x",str(self.movies),run=fake,browser="chrome")
+        self.assertNotIn("--cookies-from-browser",captured[0])
+        self.assertEqual(captured[1][captured[1].index("--cookies-from-browser")+1],"chrome")
+        self.assertEqual(self.cli("auto","--trailer-sign-in","chrome")["auto"]["trailer_sign_in"],"chrome")
+        self.assertEqual(self.cli("auto","--trailer-sign-in","off")["auto"]["trailer_sign_in"],"off")
 
     def test_three_refusals_pause_the_rest(self):
         import trailers

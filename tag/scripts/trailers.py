@@ -85,14 +85,21 @@ def probe(path):
     return kinds.get("video"), kinds.get("audio"), float((data.get("format") or {}).get("duration") or 0)
 
 
-def download(link, work, run=subprocess.run):
-    """The downloaded file's path, or a sentence saying why there is none."""
+BROWSERS = ("chrome", "firefox", "safari", "edge", "brave", "chromium", "vivaldi", "opera")
+SIGN_IN = BLOCKED + ("sign in", "log in", "login required", "age")   # refusals a signed-in browser gets past
+
+
+def download(link, work, run=subprocess.run, browser=None):
+    """The downloaded file's path, or a sentence saying why there is none.
+    browser: use that browser's sign-in to the video site (the person's own choice; never on by itself)."""
     program, node = tools()
     command = [program, "--no-playlist", "--no-progress", "--quiet", "--no-warnings", "--ignore-config", "--no-cache-dir",
                "--socket-timeout", "30", "--retries", "2", "--match-filter", "duration<=%d & !is_live" % LONGEST, "--max-filesize", "700M",
                "-f", FORMAT, "--merge-output-format", "mp4", "-o", str(Path(work) / "trailer.%(ext)s")]
     if node:
         command += ["--js-runtimes", "node:" + node]
+    if browser in BROWSERS:
+        command += ["--cookies-from-browser", browser]
     try:
         done = run(command + [link], capture_output=True, text=True, timeout=900)
     except subprocess.TimeoutExpired:
@@ -120,8 +127,11 @@ def place(made, folder):
             pass
 
 
-def fetch(titles, state, limit=None, stopped=lambda: False, note=lambda **k: None, sleep=time.sleep, get=download, check=probe, now=time.time):
-    """titles: [(title folder, its NFO path)]. Saves each missing trailer its NFO links to. Returns the report part."""
+def fetch(titles, state, limit=None, stopped=lambda: False, note=lambda **k: None, sleep=time.sleep, get=download, check=probe, now=time.time, browser=None):
+    """titles: [(title folder, its NFO path)]. Saves each missing trailer its NFO links to. Returns the report part.
+    browser: when the site asks for a sign-in or turns downloads away, try again with that browser's sign-in,
+    and keep using it for the rest of this run once that was needed twice in a row."""
+    signed = [0, False]   # refusals in a row that the sign-in got past; True once it is used from the start
     report = {"saved": [], "not_available": [], "waiting": 0}
     if not tools()[0]:
         report["setup_required"] = "Trailers need the downloader: run ./trailer-tools-mac.sh in the skill's folder once"
@@ -159,7 +169,20 @@ def fetch(titles, state, limit=None, stopped=lambda: False, note=lambda **k: Non
             continue
         note(current=Path(folder).name)
         with tempfile.TemporaryDirectory(prefix="tag-trailer-") as work:
-            made, why = get(link, work)
+            made, why = get(link, work, browser=browser) if signed[1] else get(link, work)
+            if not made and browser and not signed[1] and any(word in why.lower() for word in SIGN_IN):
+                for old in Path(work).iterdir():
+                    old.unlink()
+                made, again = get(link, work, browser=browser)
+                why = why if made else again
+                signed[0] = signed[0] + 1 if made else 0
+                signed[1] = signed[0] >= 2
+                if made:
+                    report["signed_in"] = report.get("signed_in", 0) + 1
+            elif made and signed[1]:
+                report["signed_in"] = report.get("signed_in", 0) + 1
+            elif made:
+                signed[0] = 0
             if made:
                 video, audio, seconds = check(made)
                 if video != "h264" or audio not in ("aac", None) or not 5 <= seconds <= LONGEST:
