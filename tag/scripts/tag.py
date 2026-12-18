@@ -1913,7 +1913,7 @@ if __name__=="__main__":
         (STATE/"stop-request").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
         print(json.dumps({"stop":"requested","note":"The run ends after the title it is working on"},indent=2))
         sys.exit(0)
-    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"],["health"],["library"],["news"],["request"],["activity"],["undo"]) or (sys.argv[1:2]==["auto"] and "--details-done" not in sys.argv) or sys.argv[1:] in (["settings"],["doctor"],["kept"]):  # they need no library lock, so they answer during a run too
+    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"],["health"],["library"],["news"],["request"],["activity"],["undo"],["kinds"]) or (sys.argv[1:2]==["auto"] and "--details-done" not in sys.argv) or sys.argv[1:] in (["settings"],["doctor"],["kept"]):  # they need no library lock, so they answer during a run too
         try:
             print(json.dumps(main(),ensure_ascii=False,indent=2))
         except (ValueError,OSError,e.TagError) as err:
