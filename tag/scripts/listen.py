@@ -95,7 +95,7 @@ class Listener:
         temp.replace(self.file)
 
     def note(self, text):
-        self.data["log"] = (self.data["log"] + [time.strftime("%Y-%m-%d %H:%M:%S ") + text])[-40:]
+        self.data["log"] = (self.data["log"] + [time.strftime("%Y-%m-%d %H:%M:%S ") + text])[-600:]   # long enough to look back over a busy day
 
     def alert(self, key, text):
         """Tell the person about a problem, the same one at most every six hours. Nothing happens without an alert command."""
