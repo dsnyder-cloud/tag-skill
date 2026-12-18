@@ -133,7 +133,7 @@ Without any setting the listener also, every hour: points Tag's own webhook in S
 
 ## Imports during a full run
 
-The listener handles an import straight away even while a full run is going: it runs `fill --target <title> --priority`, which works beside the full run on that one title (one priority run at a time). A show's markers take long, so they are queued separately (`(markers) <folder>` in the listener's queue) and worked out last, behind everything else, one show at a time (`markers --target <folder> --background`, with its own lock). Nothing ever waits for them: a full run, `./run trailers`, an import or any other action starts at once whatever the markers are doing. While another run works the listener stops the show it is on (finished episodes are kept) and starts no new one; an import for the same show pauses them too; they carry on when the other work is done. `./run progress` shows them under `markers_behind`. Never pause the listener to get past marker work, and never tell the person a run is waiting for markers: if a run answers "Resource temporarily unavailable", another ordinary run is going (see progress). An episode that is still being copied in (empty, or written in the last minute) never holds up its show: the settled episodes are worked on, the new one is left for the next turn about a minute and a half later, and more arrivals do not push a waiting show's turn back. `./run progress` shows it under `priority`. `--priority` goes only with fill, complete, markers, tidy, match or replace and a `--target` (so a wrong match or a picture can be fixed while a full run is going); with no full run going it behaves like an ordinary run. A run for one title never re-reads the other titles' folders.
+The listener handles an import straight away even while a full run is going: it runs `fill --target <title> --priority`, which works beside the full run on that one title (one priority run at a time). A show's markers take long, so they are queued separately (`(markers) <folder>` in the listener's queue) and worked out last, behind everything else, one show at a time (`markers --target <folder> --background`). See "Markers always go last". An episode that is still being copied in (empty, or written in the last minute) never holds up its show: the settled episodes are worked on, the new one is left for the next turn about a minute and a half later, and more arrivals do not push a waiting show's turn back. `./run progress` shows it under `priority`. `--priority` goes only with fill, complete, markers, tidy, match or replace and a `--target` (so a wrong match or a picture can be fixed while a full run is going); with no full run going it behaves like an ordinary run. A run for one title never re-reads the other titles' folders.
 
 ## Running by itself, and fixing things by hand
 
@@ -160,6 +160,16 @@ Without --confirm nothing is deleted: the command only lists how many files of e
 ## Background review
 
 For fill and complete, visually inspect every newly downloaded fanart.jpg at preview size. Provider language flags alone cannot guarantee a clean image. Avoid overlaid titles, promotional copy, logos, credits and watermarks. Prefer a clean 16:9 scene over a larger promotional variant. Ordinary signs in a scene are distinct from overlaid marketing. When the available candidates are all language-tagged, inspect alternatives manually. Preserve pre-existing choices and report any unresolved gaps.
+
+## Markers always go last
+
+Markers are the slowest and least urgent thing Tag makes, so no other work ever waits for them, however they were started:
+- A full run (plain `./run`, complete) holds the library only for details, artwork and its trailers. When it reaches markers it hands the library back and carries on in a separate markers lane. From then on its main progress record says finished, with a note, and the marker work shows under `markers_behind` in `./run progress`.
+- `./run markers` (with or without `--target`) and the listener's marker work use that same lane from the start. Only one run makes markers at a time; a second one leaves them to the first (markers_note in a full run's result).
+- While any other run is working, marker work stands back: it pauses before its next season (progress shows `paused`) and the listener stops and requeues the show it is on. It carries on by itself afterwards. Finished episodes are always kept.
+- `./run trailers` has its own lane too: it starts at once beside a full run or marker work, and waits only for another trailer download (a full run's own batch of 40) to end; progress shows it under `trailers_run`.
+- So when the person asks for something while markers are being made, just run it. Never stop a run, pause the listener or tell the person to wait because of markers. "Resource temporarily unavailable" now means another run is on details and artwork, which takes seconds to a few minutes on a filled library; try again shortly.
+- `./run stop` ends the runs that are going (marker work before its next season) and has no effect on a run started afterwards.
 
 ## Trailers (optional)
 

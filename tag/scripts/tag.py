@@ -28,8 +28,11 @@ import trailers
 import visual
 
 BASE = Path(__file__).resolve().parents[2]
-STATE = BASE / ".state"
+STATE = Path(os.environ.get("TAG_STATE_DIR") or BASE / ".state")   # the override is for tests
 CONFIG = STATE / "local.json"
+MAIN_LOCK = None   # the open lock file while this run holds the library; markers and trailers never work under it
+LANE = None        # the open markers-lane lock once this run has stepped aside to make markers
+TRAILER_LANE = None
 KIND = ""       # which progress file this run writes: "" (the main run), "-priority" or "-markers"
 SIDE = False   # True in a priority run that works beside a full run: its own progress file, and it leaves the shared scan memory alone
 MODES = ("audit", "fill", "logos", "markers", "complete", "enrich")
@@ -639,6 +642,23 @@ TRAILERS_PER_RUN = 40
 
 def fetch_trailers(app,items,report,rows,progress,limit):
     """Save the trailer each title's details link to, where there is none yet. Runs after details and artwork, before markers."""
+    lane=None
+    if TRAILER_LANE is None:   # one downloader at a time; ./run trailers has the lane already
+        lane=(STATE/"lock-trailers").open("a")
+        try:
+            claim(lane,1)
+        except OSError:
+            lane.close()
+            report["trailers"]={"saved":0,"not_available":[],"waiting":0,"note":"Trailers are being fetched by another run; this run left them to it"}
+            return
+    try:
+        _fetch_trailers(app,items,report,rows,progress,limit)
+    finally:
+        if lane:
+            lane.close()
+
+
+def _fetch_trailers(app,items,report,rows,progress,limit):
     progress.write(force=True,stage="trailers",current=None)
     titles=[]
     for m in items:
@@ -809,7 +829,9 @@ def process(app,m,mode,source):
                     group=[v for v in group if v not in odd]
                     due={v:need for v in group if (need:=app.intro_work(v,now))}
                     if due:
-                        getattr(app,"before_season",lambda:None)()   # quiet hours wait here
+                        getattr(app,"before_season",lambda:None)()   # quiet hours and other runs are waited for here
+                        if stop_requested():
+                            break
                     if due and attempt(lambda:app.intro_season(show,n,group,due,now)) is False:
                         row["issues"].append("Detection provider requested a pause")
                         break
@@ -889,6 +911,18 @@ class Progress:
             os.replace(temporary,self.file)
         except OSError:
             pass  # a progress note must never stop the run
+
+    def move(self,kind,note):
+        """The run steps aside to make markers: its main record ends here and the rest is written to the markers record."""
+        self.write(force=True,stage="finished",current=None,note=note)
+        self.file,self.log=progress_paths(kind)
+        self.data.pop("note",None)
+        self.header=False
+        try:
+            self.log.write_text("")
+        except OSError:
+            pass
+        self.write(force=True)
 
     def made(self,lines):
         """Files made outside a title's own row (trailers): counted, shown as recent, and written to the journal for news and undo."""
@@ -1336,8 +1370,75 @@ def remove(roots,kinds,folders=(),target=None,confirm=False,keep=True):
     return report
 
 
+def free(name):
+    """True when nobody holds this lock. Only looks for a moment; a run that starts meanwhile tries again (see claim)."""
+    with (STATE/name).open("a") as probe:
+        try:
+            fcntl.flock(probe,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError:
+            return False
+    return True
+
+
+def claim(lock,seconds=3.0):
+    """Take a lock, trying for a few seconds: progress and the listener look at locks for an instant, which must not turn a run away."""
+    until=time.monotonic()+seconds
+    while True:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            return
+        except OSError:
+            if time.monotonic()>=until:
+                raise
+            time.sleep(0.2)
+
+
+def step_aside(progress,save):
+    """Markers are the last and least urgent work. Before a run starts on them it hands the library back, so a new run,
+    an import or trailers never wait for markers. False when another run is already making markers: leave them to it."""
+    global SIDE,KIND,LANE,MAIN_LOCK
+    if MAIN_LOCK is None:
+        return True
+    lane=(STATE/"lock-markers").open("a")
+    try:
+        claim(lane,60)
+    except OSError:
+        lane.close()
+        return False
+    save()   # what the run has read so far, while the library is still its own
+    progress.move("-markers","Details, artwork and trailers are done. Markers continue behind everything else; nothing waits for them.")
+    SIDE,KIND,LANE=True,"-markers",lane
+    fcntl.flock(MAIN_LOCK,fcntl.LOCK_UN)
+    MAIN_LOCK=None
+    return True
+
+
+def stand_back(progress):
+    """Marker work pauses while any other run works, and carries on when it is done."""
+    waited=False
+    while KIND=="-markers" and not stop_requested() and not free("lock"):
+        waited=True
+        progress.write(force=True,paused="another run is working; markers carry on when it is done")
+        time.sleep(5)
+    if waited:
+        progress.data.pop("paused",None)
+        progress.write(force=True)
+
+
+# Said when a run is turned away. The listener looks for the first three words.
+BUSY = ("Resource temporarily unavailable: another Tag run of the same kind is working (see ./run progress). "
+        "Markers and trailers never cause this; they stand back for other work.")
+
+
+BEGAN = time.time()
+
+
 def stop_requested():
-    return (STATE/"stop-request").exists()
+    """A stop asks the runs that are going to end. One made before this run began was meant for another."""
+    try:
+        return (STATE/"stop-request").stat().st_mtime>=BEGAN-1
+    except OSError:
+        return False
 
 
 def merge_rows(first,second):
@@ -1488,8 +1589,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
                 progress.data.pop("paused",None)
                 progress.write(force=True)
         app.season_done=season_done
-        if whole:
-            app.before_season=wait_quiet
+        app.before_season=(lambda: (wait_quiet(),stand_back(progress))) if whole else (lambda: stand_back(progress))
         items=[m for m in app._all() if m.get("active") and (target is None or target == str(app.item_root(m)/m["folder"]))
                and not (app.library_errors.get(str(app.item_root(m))) and mode!="audit")]
         # complete runs in two passes: details and artwork for every title first, markers (the slow part) last.
@@ -1505,6 +1605,9 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
         for number,step in enumerate(passes):
             if step=="trailers":
                 fetch_trailers(app,items,report,rows,progress,per_run)
+                continue
+            if step=="markers" and not step_aside(progress,save_memory):
+                report["markers_note"]="Another run is already making markers; this run left them to it"
                 continue
             label={"fill":"details and artwork","markers":"markers"}.get(step,"working") if len(passes)>1 else "working"
             progress.data["done"]=progress.data["unchanged"]=0  # both count titles within the current pass
@@ -1901,6 +2004,10 @@ if __name__=="__main__":
             side=progress_report("-priority")
             if side.get("running"):
                 result["priority"]=side   # a new import being handled beside the full run
+        if progress_paths("-trailers")[0].exists():
+            side=progress_report("-trailers")
+            if side.get("running"):
+                result["trailers_run"]=side   # ./run trailers, working beside whatever else is going
         if progress_paths("-markers")[0].exists():
             side=progress_report("-markers")
             if side.get("running"):
@@ -1930,17 +2037,32 @@ if __name__=="__main__":
     try:
         # Thumbnails for extra folders touch nothing a library run uses, so they have their own lock.
         # Markers made behind everything else have their own lock too: they never hold up a run, an import or trailers.
-        behind="--background" in sys.argv
-        with (STATE/("lock-thumbs" if sys.argv[1:2]==["thumbs"] else "lock-markers" if behind else "lock")).open("a") as lock, (STATE/"lock-priority").open("a") as side:
+        # So does a run that only makes markers, however it was started, and so does ./run trailers: it only adds
+        # trailer.mp4 files, so it starts at once whatever else is going and waits only for another trailer download.
+        behind="--background" in sys.argv or (sys.argv[1:2]==["markers"] and "--priority" not in sys.argv)
+        fetching=sys.argv[1:2]==["trailers"]
+        with (STATE/("lock-thumbs" if sys.argv[1:2]==["thumbs"] else "lock-markers" if behind else "lock-trailers" if fetching else "lock")).open("a") as lock, (STATE/"lock-priority").open("a") as side:
             try:
-                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                if fetching:
+                    if not free("lock-trailers"):
+                        progress_paths("-trailers")[0].write_text(json.dumps({"action":"trailers","target":None,"started":time.time(),"updated":time.time(),
+                            "stage":"waiting for another run's trailer downloads to end","done":0,"total":None,"created":0,"issues":0,"current":None,"recent":[]}))
+                    claim(lock,1800)
+                    SIDE,KIND,TRAILER_LANE=True,"-trailers",lock
+                else:
+                    claim(lock)
                 if behind:
-                    SIDE,KIND=True,"-markers"
+                    SIDE,KIND,LANE=True,"-markers",lock
+                elif not fetching and sys.argv[1:2]!=["thumbs"]:
+                    MAIN_LOCK=lock
             except OSError:
                 if "--priority" not in sys.argv:
-                    raise
+                    raise OSError(BUSY) from None
                 # A full run is going. One priority run at a time may work beside it, on its one title.
-                fcntl.flock(side,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                try:
+                    fcntl.flock(side,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except OSError:
+                    raise OSError(BUSY) from None
                 SIDE,KIND=True,"-priority"
             if sys.argv[1:2]!=["thumbs"] and not SIDE:
                 (STATE/"stop-request").unlink(missing_ok=True)  # an old request must not end a new run

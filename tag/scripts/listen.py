@@ -73,7 +73,8 @@ def hook_folder(roots, payload):
 
 class Listener:
     def __init__(self, state, roots, run, imports, clock=time.time, settings=lambda: {}, notify=lambda text: None,
-                 heal=lambda: [], shares=shares, reconnect=reconnect, later=None, upkeep=lambda: None, busy=lambda: False):
+                 heal=lambda: [], shares=shares, reconnect=reconnect, later=None, upkeep=lambda: None, busy=lambda: False, taken=lambda: False):
+        self.taken = taken   # another run is making markers already: the listener's own wait
         self.upkeep, self.busy = upkeep, busy   # busy: another Tag run is working; markers stand back until it is done
         self.later, self.marking = later, None   # later: starts, checks and stops a markers run that works in the background
         self.settings, self.notify, self.heal, self.shares, self.reconnect = settings, notify, heal, shares, reconnect
@@ -263,7 +264,7 @@ class Listener:
             if not ready:
                 # Nothing new to fill in and nothing else running: markers for one show at a time, behind everything.
                 waiting = [row[1] for row in due if row[1].startswith(MARKERS)]
-                if waiting and not self.marking and self.later and not busy:
+                if waiting and not self.marking and self.later and not busy and not self.taken():
                     if Path(waiting[0][len(MARKERS):]).is_dir():
                         self.marking = waiting[0]
                         self.later.start(waiting[0][len(MARKERS):])
@@ -488,9 +489,9 @@ class Markers:
             self.job = None
 
 
-def running(state):
-    """True while a Tag run (a full run, trailers, anything a person started) is working."""
-    with (Path(state) / "lock").open("a") as lock:
+def running(state, name="lock"):
+    """True while a Tag run holds this lock: "lock" for work on the library, "lock-markers" for marker work."""
+    with (Path(state) / name).open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -519,7 +520,7 @@ def serve(state, roots, launcher, imports, keys_dir, port=PORT, settings=lambda:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)   # one listener only
         box = []
         listener = Listener(state, roots, run_tag(launcher, settings, state, lambda text: box[0].alert("full run", text)), imports,
-                            settings=settings, notify=notify, heal=heal, later=Markers(launcher, state), upkeep=upkeep, busy=lambda: running(state))
+                            settings=settings, notify=notify, heal=heal, later=Markers(launcher, state), upkeep=upkeep, busy=lambda: running(state), taken=lambda: running(state, "lock-markers"))
         box.append(listener)
         server = http.server.ThreadingHTTPServer(("0.0.0.0", port), listener.handler(token(keys_dir, state)))
         with listener.lock:

@@ -206,8 +206,9 @@ webhook in Sonarr and Radarr, and on a Mac it reconnects the media share when th
 
 An import is handled right away even when a full run is in progress: Tag does the new title
 beside the full run, which carries on. Skip markers take the longest, so the listener makes them
-last, behind everything else: whatever you start goes ahead at once, and the markers stand back
-until it is done.
+last, behind everything else. The same goes for a full run: once details, artwork and trailers
+are done it steps aside to make markers. Whatever you start meanwhile goes ahead at once, and the
+markers stand back until it is done.
 
 Tag reads from these apps. The exceptions are adding a title or starting a search, and the
 upkeep described above; both happen only when you ask and confirm, or after you turned upkeep

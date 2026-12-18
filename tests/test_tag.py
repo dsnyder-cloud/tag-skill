@@ -1557,17 +1557,66 @@ class Trailers(unittest.TestCase):
 class MarkersLast(unittest.TestCase):
     setUp=Fixture.setUp
 
-    def test_background_markers_never_hold_the_run_lock(self):
-        import fcntl,listen
-        self.assertFalse(listen.running(tag.STATE))
-        with (tag.STATE/"lock-markers").open("a") as behind:
-            fcntl.flock(behind,fcntl.LOCK_EX|fcntl.LOCK_NB)                          # markers are being made behind everything
-            self.assertFalse(listen.running(tag.STATE))                              # a run can start: nothing waits for them
-            with (tag.STATE/"lock").open("a") as lock:
-                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        script=(Path(tag.__file__)).read_text()
-        self.assertIn('"lock-markers" if behind else "lock"',script)
-        self.assertIn('"--background"',Path(listen.__file__).read_text())
+    def test_a_run_hands_the_library_back_before_markers(self):
+        import fcntl,threading,listen
+        class Record:
+            data={}
+            moved=None
+            def move(self,kind,note): self.moved=kind
+            def write(self,force=False,**changes): self.data.update(changes)
+        saved=[]
+        record=Record()
+        lock=(tag.STATE/"lock").open("a")
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)                               # a full run holds the library
+        try:
+            with patch.multiple(tag,MAIN_LOCK=lock,LANE=None,SIDE=False,KIND=""):
+                self.assertFalse(tag.free("lock"))
+                self.assertTrue(tag.step_aside(record,lambda:saved.append(1)))       # ...until it reaches markers
+                self.assertEqual((record.moved,tag.KIND,tag.SIDE,saved),("-markers","-markers",True,[1]))
+                self.assertTrue(tag.free("lock"))                                    # now anything can start at once
+                self.assertFalse(tag.free("lock-markers"))
+                self.assertTrue(listen.running(tag.STATE,"lock-markers"))            # and the listener leaves markers to it
+                self.assertFalse(listen.running(tag.STATE))
+                # Another run starts: the marker work stands back until it has ended.
+                other=(tag.STATE/"lock").open("a")
+                tag.claim(other)
+                done=[]
+                waiting=threading.Thread(target=lambda:(tag.stand_back(record),done.append(1)))
+                nap=time.sleep
+                with patch.object(tag.time,"sleep",lambda s:nap(0.02)):
+                    waiting.start()
+                    nap(0.2)
+                    self.assertEqual((done,"paused" in record.data),([],True))
+                    other.close()
+                    waiting.join(5)
+                self.assertEqual((done,"paused" in record.data),([1],False))
+                tag.LANE.close()
+            with patch.multiple(tag,MAIN_LOCK=lock,LANE=None,SIDE=False,KIND=""), patch.object(tag,"claim",side_effect=OSError(35,"busy")):
+                self.assertFalse(tag.step_aside(record,lambda:None))                 # markers already being made elsewhere: skipped
+        finally:
+            lock.close()
+
+    def test_an_old_stop_does_not_end_a_new_run(self):
+        (tag.STATE/"stop-request").write_text("x")
+        with patch.object(tag,"BEGAN",time.time()+60):
+            self.assertFalse(tag.stop_requested())
+        with patch.object(tag,"BEGAN",time.time()-60):
+            self.assertTrue(tag.stop_requested())
+
+    def test_trailers_and_markers_commands_do_not_take_the_library(self):
+        import fcntl,subprocess
+        launcher=Path(tag.__file__).resolve().parents[2]/"run"
+        env={**os.environ,"TAG_STATE_DIR":str(tag.STATE)}
+        if "TAG_STATE_DIR" not in Path(tag.__file__).read_text():
+            self.skipTest("no state folder override")
+        with (tag.STATE/"lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            for action in ("trailers","markers"):
+                done=subprocess.run([str(launcher),action,"--movies",str(self.movies)],capture_output=True,text=True,env=env)
+                self.assertNotIn("temporarily unavailable",done.stderr,action)
+                self.assertEqual(json.loads(done.stdout)["action"],action)
+            done=subprocess.run([str(launcher),"audit","--movies",str(self.movies)],capture_output=True,text=True,env=env)
+            self.assertIn("Resource temporarily unavailable",done.stderr)          # an ordinary run still takes turns
 
 
 class ListenerStart(unittest.TestCase):
