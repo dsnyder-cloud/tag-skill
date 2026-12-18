@@ -400,6 +400,8 @@ def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None
             return "later", "the video is still new"
         made = sum(len(row.get("created") or []) for row in rows)
         issues = [issue for row in rows for issue in row.get("issues", [])]
+        if not everything and any("Tag will retry later" in issue for issue in issues):   # a service was away: this import is not finished
+            return "later", issues[0][:140]
         return "done", "%d files made" % made + ("; " + issues[0][:100] if issues else "")
     return run
 

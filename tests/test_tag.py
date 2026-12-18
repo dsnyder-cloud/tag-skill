@@ -301,6 +301,31 @@ class Fixture(unittest.TestCase):
         self.assertEqual(worker.data["queue"],{})
         self.assertIn("markers done: "+shows[0]+" (3 files made)",worker.data["log"][-2])
 
+    def test_import_is_retried_when_a_service_is_away(self):
+        import listen
+        launcher=self.root/"fake-run"
+        launcher.write_text("#!/bin/sh\necho '{\"titles\":[{\"created\":[],\"issues\":[\"Could not reach the artwork service (example.org: timed out). Tag will retry later.\"]}]}'\n")
+        launcher.chmod(0o755)
+        outcome,detail=listen.run_tag(launcher)(str(self.title))
+        self.assertEqual(outcome,"later")
+        self.assertIn("example.org",detail)
+
+    def test_service_request_tries_again(self):
+        import engine,urllib.error
+        calls=[]
+        class Web(engine.Services):
+            def __init__(self): self.stop_event=None
+            def pause(self,seconds): pass
+            def fetch(self,opener,request,limit):
+                calls.append(1)
+                if len(calls)<3: raise urllib.error.URLError("timed out")
+                return b"ok"
+        self.assertEqual(Web().request("https://example.org/a"),b"ok")
+        class Down(Web):
+            def fetch(self,opener,request,limit): raise urllib.error.URLError("timed out")
+        with self.assertRaises(engine.TagError) as caught: Down().request("https://example.org/a")
+        self.assertIn("example.org: timed out",str(caught.exception))
+
     def test_release_notes_are_not_details(self):
         notes=self.title/"Film.nfo"
         notes.write_text("Title: Test (2000)\n\nGeneral\nFormat : Matroska\n")

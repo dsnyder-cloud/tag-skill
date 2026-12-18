@@ -1101,33 +1101,51 @@ class Services:
             raise TagError("Artwork URL is not permitted.", 502)
         opener = urllib.request.build_opener(RestrictedRedirect(allowed or {parsed.hostname}))
         request = urllib.request.Request(url, data=data, headers={"User-Agent": "Tag/" + VERSION, **(headers or {})})
-        try:
-            with opener.open(request, timeout=20) as response:
-                if number(response.headers.get("Content-Length")) > limit:
-                    raise TagError("Service response is too large.", 502)
-                deadline, body = time.monotonic() + 40, bytearray()
-                while len(body) <= limit:
-                    if self.stop_event and self.stop_event.is_set():
-                        raise TagError("Tag is stopping. The request will resume later.", 503)
-                    if time.monotonic() > deadline:
-                        raise TagError("Service response timed out.", 504)
-                    block = response.read(min(65536, limit + 1 - len(body)))
-                    if not block:
-                        break
-                    body.extend(block)
-                if len(body) > limit:
-                    raise TagError("Service response is too large.", 502)
-                return bytes(body)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                raise TagError("No artwork was found for this title.", 404)
-            if exc.code in (401, 403):
-                raise TagError("The service rejected its API key. Check the key in Settings.", 503)
-            if exc.code == 429:
-                raise TagError("The service is busy. Tag will retry later.", 429, max(60, number(exc.headers.get("Retry-After"), 300)))
-            raise TagError("The artwork service returned an error.", 502)
-        except (urllib.error.URLError, TimeoutError, OSError):
-            raise TagError("Could not reach the artwork service. Tag will retry later.", 502)
+        # A dropped or slow connection is usually over in a moment: try three times before reporting it.
+        for attempt in range(3):
+            try:
+                return self.fetch(opener, request, limit)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    raise TagError("No artwork was found for this title.", 404)
+                if exc.code in (401, 403):
+                    raise TagError("The service rejected its API key. Check the key in Settings.", 503)
+                if exc.code == 429:
+                    raise TagError("The service is busy. Tag will retry later.", 429, max(60, number(exc.headers.get("Retry-After"), 300)))
+                if exc.code >= 500 and attempt < 2:
+                    self.pause(2 * (attempt + 1))
+                    continue
+                raise TagError("The artwork service returned an error.", 502)
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                if attempt < 2:
+                    self.pause(2 * (attempt + 1))
+                    continue
+                why = str(getattr(exc, "reason", "") or exc)[:80]
+                raise TagError("Could not reach the artwork service (%s: %s). Tag will retry later." % (parsed.hostname, why), 502)
+
+    def pause(self, seconds):
+        if self.stop_event:
+            self.stop_event.wait(seconds)
+        else:
+            time.sleep(seconds)
+
+    def fetch(self, opener, request, limit):
+        with opener.open(request, timeout=20) as response:
+            if number(response.headers.get("Content-Length")) > limit:
+                raise TagError("Service response is too large.", 502)
+            deadline, body = time.monotonic() + 40, bytearray()
+            while len(body) <= limit:
+                if self.stop_event and self.stop_event.is_set():
+                    raise TagError("Tag is stopping. The request will resume later.", 503)
+                if time.monotonic() > deadline:
+                    raise TagError("Service response timed out.", 504)
+                block = response.read(min(65536, limit + 1 - len(body)))
+                if not block:
+                    break
+                body.extend(block)
+            if len(body) > limit:
+                raise TagError("Service response is too large.", 502)
+            return bytes(body)
 
     def json(self, url, headers=None, allowed=None, data=None):
         try:
