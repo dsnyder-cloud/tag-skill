@@ -1809,6 +1809,10 @@ PRINT_STEP = 4096 / 3 / 11025         # seconds per Chromaprint item (4096-sampl
 PRINT_BITS = 6                        # items differing in at most this many of 32 bits are the same sound
 PRINT_GAP = 3.5                       # seconds of different sound allowed inside one shared stretch
 INTRO_RECHECK = 7 * 24 * 3600         # an episode with no intro found is looked up again a week later
+# The weekly retry is for the databases, which grow. Listening and looking at frames give the same answer for the
+# same video beside the same neighbours, so they are repeated only when one of those changes, or when this number
+# is raised because the way Tag listens or looks has changed.
+LOCAL_ANALYSIS = 1
 INTRO_NONE_RECHECK = 30 * 24 * 3600   # a database said it has no intro
 CREDITS_LISTEN_SECONDS = 600          # 1.9.0: how much of each episode's end is listened to for its credits
 CREDITS_SHORTEST, CREDITS_LONGEST = 10, 420
@@ -3936,6 +3940,23 @@ class App:
             return durations[video]
         plan = {p:dict(need) for p,need in work.items()}
         versions = {v:self.video_version(v) for v in plan}
+        def local_mark(video):
+            """What listening and looking depend on besides the video itself: the neighbours it is compared with,
+            the tools at hand and how much is listened to. None when a neighbour cannot be read."""
+            try:
+                partners = sorted([v.name, *self.video_version(v)] for v in partners_of(video))
+            except OSError:
+                return None
+            parts = [LOCAL_ANALYSIS, bool(getattr(self,"fast",False)), can_listen, can_listen_end,
+                     hasattr(self,"visual_fallback"), partners]
+            return hashlib.sha1(json.dumps(parts).encode()).hexdigest()
+        marks, settled = {}, {}
+        for v in plan:
+            saved = self.intro_get(v) or {}
+            done = saved.get("local") or {} if saved.get("version") == versions[v] else {}
+            marks[v] = local_mark(v)
+            # Already listened to and looked at, unchanged since: only the databases are asked again.
+            settled[v] = {kind: bool(marks[v]) and done.get(kind) == marks[v] for kind in ("intro","credits")}
         # Warm only the portions the matcher needs. Never use SQLite or providers
         # from the pool. Two bounded readers keep the network share responsive.
         if can_listen and getattr(self,"workers",1)>1:
@@ -3943,7 +3964,7 @@ class App:
             jobs = {}
             for v,need in plan.items():
                 for tail,kind in ((False,"intro"),(True,"credits")):
-                    if not need[kind] or (tail and not can_listen_end):
+                    if not need[kind] or settled[v][kind] or (tail and not can_listen_end):
                         continue
                     for path in [v,*partners_of(v)]:
                         jobs[path,tail] = duration_of(path) if tail else None
@@ -3975,10 +3996,13 @@ class App:
                 continue
             music = None
             hint = None
+            again = settled[video]
+            tried = {kind: bool(need.get(kind)) and not again[kind] for kind in ("intro","credits")}
+            clean = True   # False when listening or looking failed: then it is tried again next time
             try:
-                if need.get("credits"):
+                if need.get("credits") and not again["credits"]:
                     state["duration"] = duration_of(video)
-                if need.get("intro") and can_listen:
+                if need.get("intro") and can_listen and not again["intro"]:
                     self.intro_activity = "Listening to the start of " + title + "."
                     target = self.intro_print(video)
                     prints = [p for p in (self.intro_print(v) for v in partners_of(video)) if p] if target else []
@@ -3993,7 +4017,7 @@ class App:
                         state.update(state="marked", source="listening", start=found[0], end=found[1])
                         state.pop("next", None)
                         need = {**need, "intro": False}
-                if need.get("credits") and can_listen_end and state.get("duration"):
+                if need.get("credits") and can_listen_end and state.get("duration") and not again["credits"]:
                     self.intro_activity = "Listening to the end of " + title + "."
                     target, offset = self.intro_print(video, tail=True, duration=state["duration"])
                     prints = []
@@ -4013,6 +4037,7 @@ class App:
             except TagError:
                 return False  # Tag is stopping
             except OSError as exc:
+                clean = False
                 LOG.warning("Couldn't listen to an episode: %s", exc)
             # One database lookup for what listening didn't find, and for where the credits roll inside the closing
             # music (the music may start over the last scene; a database time inside it, in this file, is the roll).
@@ -4044,10 +4069,18 @@ class App:
                     if start is not None:
                         state["credits"] = {"state": "marked", "source": rolls["source"], "start": start}
                         need = {**need, "credits": False}
-            if any(need.values()) and hasattr(self,"visual_fallback"):
+            look = {kind: bool(need.get(kind)) and not again[kind] for kind in ("intro","credits")}
+            if any(look.values()) and hasattr(self,"visual_fallback"):
                 state["duration"] = duration_of(video)
                 if state["duration"]:
-                    self.visual_fallback(video,state,need,show,info,hint)
+                    errors = len(getattr(self,"visual_errors",()))
+                    self.visual_fallback(video,state,look,show,info,hint)
+                    need = {**need, **{kind: False for kind in look if need.get(kind) and not again[kind] and not look[kind]}}
+                    clean = clean and len(getattr(self,"visual_errors",())) == errors
+            if tried["credits"] and not state.get("duration"):
+                clean = False   # the video's length could not be read
+            if clean and marks[video] and not self.stop_event.is_set():
+                state["local"] = {**(state.get("local") or {}), **{kind: marks[video] for kind in tried if tried[kind]}}
             if need.get("intro"):
                 state.update(state="none", source=None, next=now + INTRO_RECHECK)
             if need.get("credits"):

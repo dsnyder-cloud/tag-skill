@@ -1216,6 +1216,70 @@ class Fixture(unittest.TestCase):
             self.assertEqual(result["titles"][0]["detection"][0]["credits"],"visual")
             self.assertEqual(result["titles"][0]["detection"][0]["intro"],"TheIntroDB")
 
+    def test_retry_asks_only_the_databases(self):
+        # A video that was listened to and looked at gives the same answer next week. Only the databases are
+        # asked again, until the video or one of its neighbours changes.
+        import visual as v
+        import random
+        for i in range(1,4):
+            p=self.season/("Example S01E0%d.mkv"%i)
+            p.write_bytes(b"fixture")
+            os.utime(p,(1,1))
+        (self.season.parent/"tvshow.nfo").write_text('<tvshow><uniqueid type="tvdb">12345</uniqueid></tvshow>')
+        heard,looked,asked=[],[],[]
+        def prints(self,video,tail=False,duration=None):
+            heard.append(video.name)
+            rng=random.Random(video.name+str(tail))
+            values=[rng.getrandbits(32) for _ in range(4800)]
+            return (values,600) if tail else values
+        def look(video,*rest):
+            looked.append(Path(video).name)
+        answers={}
+        def lookup(self,tvdb,imdb,season,episode,want_intro=True,want_credits=True):
+            asked.append(episode)
+            return answers.get(episode)
+        clock=[time.time()]
+        real=time.time
+        def run():
+            del heard[:],looked[:],asked[:]
+            with patch.object(tag.Library,"intro_print",prints), patch.object(tag.e,"video_duration",return_value=1200), \
+                 patch.object(tag.e.Services,"intro_lookup",lookup), patch.object(v,"detect_intro",side_effect=look), \
+                 patch.object(v,"detect_credits",side_effect=look), patch.object(tag.time,"time",lambda:clock[0]+real()-began):
+                return tag.execute({"tv":str(self.tv)},"markers")
+        began=real()
+        result=run()
+        self.assertEqual(result["summary"]["created"],0,result)
+        self.assertEqual(sorted(asked),[1,2,3])
+        self.assertTrue(heard)
+        self.assertEqual(len(looked),6)                               # intro and credits of three episodes
+        run()                                                         # not due yet: nothing at all
+        self.assertEqual((heard,looked,asked),([],[],[]))
+        clock[0]+=tag.e.INTRO_RECHECK+60
+        result=run()                                                  # a week on: the databases only
+        self.assertEqual(sorted(asked),[1,2,3])
+        self.assertEqual((heard,looked),([],[]))
+        self.assertEqual(len(result["titles"][0]["detection"]),3)
+        clock[0]+=tag.e.INTRO_RECHECK+60
+        answers[2]={"intro":{"start":10,"end":28,"source":"TheIntroDB"}}
+        result=run()                                                  # a database has learnt one meanwhile
+        self.assertEqual((heard,looked),([],[]))
+        self.assertEqual(result["summary"]["created"],1,result)
+        self.assertEqual((self.season/"Example S01E02.edl").read_text(),"10.00\t28.00\t3\n")
+        clock[0]+=tag.e.INTRO_RECHECK+60
+        new=self.season/"Example S01E04.mkv"                          # a new neighbour: listen and look again
+        new.write_bytes(b"fixture")
+        os.utime(new,(1,1))
+        run()
+        self.assertIn("Example S01E01.mkv",heard)
+        self.assertIn("Example S01E03.mkv",looked)
+        clock[0]+=tag.e.INTRO_RECHECK+60
+        run()
+        self.assertEqual((heard,looked),([],[]))
+        clock[0]+=tag.e.INTRO_RECHECK+60
+        with patch.object(tag.e,"LOCAL_ANALYSIS",tag.e.LOCAL_ANALYSIS+1):   # Tag itself listens differently now
+            run()
+        self.assertTrue(heard and looked)
+
     def test_real_visual_fallback(self):
         import visual as v
         if not v.reader():

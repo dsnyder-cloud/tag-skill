@@ -283,7 +283,9 @@ your folders.
 - Markers: Tag compares the sound at the start and end of a season's episodes to find the
   shared theme, uses timing services as a fallback, and reads title and credit frames for
   what is left. Stylised titles, cold opens and credits over action can be missed. Check a
-  few before relying on them. Existing marker files from other tools are kept.
+  few before relying on them. Existing marker files from other tools are kept. An episode in
+  which nothing was found is asked about again at the timing services a week later, and is
+  listened to and looked at again only when its video or a neighbouring episode changes.
 - Thumbnails: `video.mp4` gets `.video.mp4.jpg` beside it, 960 × 540 and under 500 KB, from a
   frame about a tenth of the way in.
 - Linux: use Python 3.12 with Pillow, NumPy 2 and PyAV 17 (or micromamba with
