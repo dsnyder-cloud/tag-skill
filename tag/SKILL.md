@@ -123,6 +123,7 @@ Tag saves what it has read and checked about once a minute during a run, so a st
 More `./run auto` switches, all off until the person asks:
 - `--quiet 22:00-07:00` (or `off`): during these hours a full run pauses before each season's marker work; details, artwork and imports carry on. Progress shows `paused`.
 - `--notify 'command'` (or `off`): the listener runs this command, with the message as its last argument (first line is the subject), when an import fails for good, the media share has been away 15 minutes, Sonarr or Radarr have not answered for three hourly checks, or the regular full run ends with an error. The same problem is reported at most every six hours. A one-time test message is sent when the command is first set. Ask the person what they use to be told things; never invent a command.
+- `--after-run 'command'` (or `off`): Tag starts this command, as it is, whenever a run that may have written files ends (after an import too; not after an audit, nor a thumbnail run that made nothing), and does not wait for it. For whatever keeps its own list of the library, a media player's catalog for instance, so it looks again at once instead of at its next regular check.
 - `--daily-summary on`: one message a day (after 08:00) with imports handled and problems.
 - `--assistant 'command'` (or `off`): the listener starts this command when the inbox holds something new. See "The inbox".
 

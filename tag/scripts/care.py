@@ -56,6 +56,21 @@ def alert(command, text):
         return False
 
 
+def after_run(command, start=subprocess.Popen):
+    """Start the person's own command once a run that may have written files has ended, and don't wait for it: for
+    whatever keeps its own list of the library (a media player's catalog) and should look again now. True when started."""
+    if not command:
+        return None
+    try:
+        argv = shlex.split(command)
+        if argv and argv[0] in ("python3", "python"):
+            argv[0] = sys.executable
+        start(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def my_address(url):
     """This computer's address as the manager at url sees it."""
     parts = urllib.parse.urlsplit(url)

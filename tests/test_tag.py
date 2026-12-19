@@ -888,7 +888,7 @@ class Fixture(unittest.TestCase):
         with Picture.open(poster) as now:
             self.assertEqual((now.format,now.size),("JPEG",(50,75)))
         self.assertEqual(len(tag.kept()["sets"]),1)
-        off={"quiet":"off","alerts":"off","daily_summary":False,"assistant":"off","upkeep":False,"replace_problems":False,"trailers_per_run":40,"trailer_sign_in":"off"}
+        off={"quiet":"off","alerts":"off","daily_summary":False,"after_run":"off","assistant":"off","upkeep":False,"replace_problems":False,"trailers_per_run":40,"trailer_sign_in":"off"}
         self.assertEqual(self.cli("auto")["auto"],{"tidy":False,"top_up":False,"adopt_markers":False,"full_run_hours":0,**off})
         self.cli("tidy","--auto","on")
         saved=self.cli("auto","--top-up","on","--adopt-markers","on","--full-run-hours","24")["auto"]
@@ -896,6 +896,13 @@ class Fixture(unittest.TestCase):
         more=self.cli("auto","--quiet","22:00-07:00","--notify","echo","--daily-summary","on")["auto"]
         self.assertEqual((more["quiet"],more["alerts"],more["daily_summary"]),("22:00-07:00","on",True))
         self.assertEqual(self.cli("auto","--quiet","off","--notify","off")["auto"]["quiet"],"off")
+        self.assertEqual(self.cli("auto","--after-run","/bin/echo look")["auto"]["after_run"],"on")
+        started=[]
+        self.assertTrue(tag.care.after_run("/bin/echo look",start=lambda argv,**how:started.append((argv,how["start_new_session"]))))
+        self.assertEqual(started,[(["/bin/echo","look"],True)])                        # as given, nothing added, not waited for
+        self.assertFalse(tag.care.after_run("/no/such/command"))                       # a missing command never stops a run
+        self.assertIsNone(tag.care.after_run(None))
+        self.assertEqual(self.cli("auto","--after-run","off")["auto"]["after_run"],"off")
         self.assertEqual(self.cli_error("auto","--quiet","25:00-07:00"),2)
         self.cli("configure","--movies",str(self.movies),"--default","audit")
         self.assertEqual(json.loads(tag.CONFIG.read_text())["auto"]["full_run_hours"],24)
