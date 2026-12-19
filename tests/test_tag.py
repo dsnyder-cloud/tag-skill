@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import shlex
 import time
 import types
 from pathlib import Path
@@ -887,7 +888,7 @@ class Fixture(unittest.TestCase):
         with Picture.open(poster) as now:
             self.assertEqual((now.format,now.size),("JPEG",(50,75)))
         self.assertEqual(len(tag.kept()["sets"]),1)
-        off={"quiet":"off","alerts":"off","daily_summary":False,"upkeep":False,"replace_problems":False,"trailers_per_run":40,"trailer_sign_in":"off"}
+        off={"quiet":"off","alerts":"off","daily_summary":False,"assistant":"off","upkeep":False,"replace_problems":False,"trailers_per_run":40,"trailer_sign_in":"off"}
         self.assertEqual(self.cli("auto")["auto"],{"tidy":False,"top_up":False,"adopt_markers":False,"full_run_hours":0,**off})
         self.cli("tidy","--auto","on")
         saved=self.cli("auto","--top-up","on","--adopt-markers","on","--full-run-hours","24")["auto"]
@@ -1748,6 +1749,161 @@ class ListenerStart(unittest.TestCase):
                 self.assertEqual(calls,[1])
                 bad=lambda:types.SimpleNamespace(returncode=1,stdout="",stderr="Bad request")
                 self.assertIn("could not be started (Bad request)",tag.wake_listener(bad))
+
+
+class Inbox(unittest.TestCase):
+    """What the listener cannot settle waits in the inbox for any assistant; the listener may start one."""
+    setUp=Fixture.setUp
+    cli=Fixture.cli
+
+    def report(self,*downloads,problem=None):
+        return {"radarr":{"problem":problem} if problem else {"needs_attention":[{"id":d,"release":"Some.Film.2001.1080p","state":"importBlocked",
+                "why":"Manual Import required.","matched_to":"Some Film (2001)"} for d in downloads]}}
+
+    def test_downloads_come_and_go_with_the_apps(self):
+        import inbox
+        self.assertEqual(inbox.downloads(tag.STATE,self.report("A","B"),now=100),2)
+        self.assertEqual(inbox.downloads(tag.STATE,self.report("A","B"),now=200),0)          # the same ones are not new again
+        out=self.cli("inbox")
+        self.assertEqual([(row["kind"],row["about"],row["in"]) for row in out["waiting"]],[("download","A","radarr"),("download","B","radarr")])
+        self.assertTrue(any("the person decides" in step for step in out["waiting"][0]["how"]))   # no standing yes: no reject
+        self.cli("auto","--replace-problems","on")
+        self.assertTrue(any("--reject A --confirm" in step for step in self.cli("inbox")["waiting"][0]["how"]))
+        inbox.downloads(tag.STATE,self.report(problem="no answer"),now=300)                    # the app is away: nothing is forgotten
+        self.assertEqual(len(self.cli("inbox")["waiting"]),2)
+        inbox.downloads(tag.STATE,self.report("B"),now=400)                                    # A was settled in the app
+        self.assertEqual([row["about"] for row in self.cli("inbox")["waiting"]],["B"])
+        with patch.object(tag,"managers",return_value={"radarr":("http://x","KEY")}),patch.object(tag.mend,"activity",return_value={"one":{}}):
+            self.cli("activity","--reject","B")                                                  # only looked at: it stays
+            self.assertEqual(len(self.cli("inbox")["waiting"]),1)
+            self.cli("activity","--reject","B","--confirm")
+        self.assertEqual(self.cli("inbox")["waiting"],[])
+
+    def test_logos_and_pictures_from_a_run_nobody_watched(self):
+        import inbox,visual
+        (self.title/"fanart.jpg").write_bytes(b"picture")
+        plain=self.tv/"Example"
+        (plain/"fanart.jpg").write_bytes(visual.STAND_IN_MARK)
+        rows=[{"path":str(self.title),"created":["fanart.jpg","poster.jpg"],"logo":"needs artwork","references":["poster.jpg"]},
+              {"path":str(plain),"created":["fanart.jpg","clearlogo.png"],"logo":"fanart.tv","logo_check":"lettering not confirmed"},
+              {"path":str(self.root/"other"),"created":[],"logo":"review provider failure"}]
+        self.assertEqual(inbox.rows(tag.STATE,rows,now=100),3)
+        self.assertEqual(inbox.rows(tag.STATE,rows,now=200),0)
+        out=self.cli("inbox")["waiting"]
+        self.assertEqual(sorted((row["kind"],row["about"]) for row in out),sorted([("logo",str(self.title)),("look",str(self.title/"fanart.jpg")),
+                                                                                    ("look",str(plain/"clearlogo.png"))]))   # Tag's plain background needs no look
+        look=next(row for row in out if row["about"].endswith("fanart.jpg"))
+        self.assertIn("./run inbox --settled "+look["id"],look["how"][1])
+        self.assertEqual(self.cli("inbox","--settled",look["id"])["waiting"].__len__(),2)
+        (self.title/"clearlogo.png").write_bytes(b"logo")                                      # a logo that is there settles its item
+        self.assertEqual([row["kind"] for row in self.cli("inbox")["waiting"]],["look"])
+        with self.assertRaises(SystemExit):
+            self.cli("inbox","--settled","nope")
+
+    def test_set_aside_for_the_person(self):
+        import inbox
+        inbox.downloads(tag.STATE,self.report("A"),now=100)
+        item=self.cli("inbox")["waiting"][0]["id"]
+        with self.assertRaises(SystemExit):
+            self.cli("inbox","--leave",item)                                                    # a reason is required
+        sent=[]
+        self.cli("auto","--notify","/bin/echo")
+        with patch.object(tag.care,"alert",lambda command,text:sent.append((command,text))):
+            out=self.cli("inbox","--leave",item,"--why","Two films share this name")
+        self.assertEqual((out["waiting"],out["for_the_person"][0]["why"]),([],"Two films share this name"))
+        self.assertIn("Two films share this name",sent[0][1])
+        self.assertEqual(inbox.to_offer(tag.STATE,now=10**9),[])                               # no assistant is started for it again
+        self.assertEqual(inbox.counts(tag.STATE),{"waiting":0,"for_the_person":1,"see":"./run inbox"})
+        inbox.downloads(tag.STATE,self.report("A"),now=500)                                    # still in the app: still set aside
+        self.assertEqual(len(self.cli("inbox")["for_the_person"]),1)
+
+    def test_listener_starts_the_assistant_only_for_something_new(self):
+        import inbox,listen
+        now=[1000.0]
+        started=[]
+        class Job:
+            code=None
+            def poll(self): return self.code
+            def kill(self): self.code=-9
+            def wait(self): pass
+        job=Job()
+        command=["/usr/bin/true --flag"]
+        helper=inbox.Assistant(tag.BASE,tag.STATE,lambda:command[0],clock=lambda:now[0],start=lambda argv:started.append(argv) or job)
+        report=[self.report()]
+        worker=listen.Listener(tag.STATE,lambda:self.roots,lambda folder:("done",""),lambda since:[],clock=lambda:now[0],
+                               settings=lambda:{"upkeep":True},upkeep=lambda:report[0],helper=helper,shares=lambda:{})
+        worker.step()
+        self.assertEqual(started,[])                                                            # an empty inbox starts nobody
+        report[0]=self.report("A","B")
+        now[0]+=listen.CATCH_UP+1
+        worker.step()
+        self.assertEqual(len(started),1)
+        self.assertEqual(started[0][:2],["/usr/bin/true","--flag"])
+        self.assertIn("2 item(s)",started[0][2])                                                # the request is the last argument
+        now[0]+=listen.CATCH_UP+1
+        worker.step()
+        self.assertEqual(len(started),1)                                                        # still working: one at a time
+        job.code=0
+        now[0]+=listen.CATCH_UP+1
+        worker.step()
+        self.assertEqual(len(started),1)                                                        # the same items, the same day: not again
+        self.assertTrue(any("assistant ended; 2 item(s) still waiting" in line for line in worker.data["log"]))
+        report[0]=self.report("A","B","C")
+        now[0]+=listen.CATCH_UP+1
+        worker.step()
+        self.assertEqual(len(started),2)
+        self.assertIn("1 item(s)",started[1][2])                                                # only the new one counts
+        job.code=1
+        for day in range(5):                                                                    # never more than three times for one item
+            now[0]+=86400+1
+            worker.step(); job.code=1
+        self.assertEqual(len(started),4)
+        command[0]=None
+        report[0]=self.report("A","B","C","D")
+        now[0]+=86400+1
+        worker.step()
+        self.assertEqual(len(started),4)                                                        # no assistant named: the inbox just waits
+        self.assertEqual(len(self.cli("inbox")["waiting"]),4)
+
+    def test_assistant_runs_a_real_command_and_is_stopped_when_it_hangs(self):
+        import inbox
+        now=[0.0]
+        script=self.root/"helper.sh"
+        script.write_text('#!/bin/sh\nprintf "%s" "$2" > "$1"\n')
+        script.chmod(0o755)
+        helper=inbox.Assistant(self.root,tag.STATE,lambda:"%s %s"%(shlex.quote(str(script)),shlex.quote(str(self.root/"asked.txt"))),clock=lambda:now[0])
+        self.assertTrue(helper.ready())
+        helper.start(3)
+        self.assertFalse(helper.ready())
+        helper.job.wait()
+        self.assertEqual(helper.poll(),"ended")
+        self.assertEqual((self.root/"asked.txt").read_text(),inbox.PROMPT%3)
+        script.write_text("#!/bin/sh\nexec sleep 600\n")
+        helper.start(1)
+        self.assertIsNone(helper.poll())
+        now[0]+=inbox.RUN_LIMIT+1
+        self.assertIn("stopped after 2 hours",helper.poll())
+        self.assertTrue(helper.ready())
+
+    def test_an_import_handled_by_the_listener_feeds_the_inbox(self):
+        import listen
+        launcher=self.root/"run"
+        launcher.write_text("#!/bin/sh\ncat <<'END'\n"+json.dumps({"titles":[{"path":str(self.title),"created":["movie.nfo"],"issues":[],"logo":"needs artwork","references":[]}]})+"\nEND\n")
+        launcher.chmod(0o755)
+        self.assertEqual(listen.run_tag(launcher,state=tag.STATE)(str(self.title)),("done","1 files made"))
+        self.assertEqual([(row["kind"],row["about"]) for row in self.cli("inbox")["waiting"]],[("logo",str(self.title))])
+
+    def test_progress_and_settings_show_it(self):
+        import inbox
+        with self.assertRaises(SystemExit):
+            self.cli("auto","--assistant","not-a-full-path --x")
+        self.assertEqual(self.cli("auto","--assistant","/bin/echo hello")["auto"]["assistant"],"/bin/echo hello")
+        self.assertEqual(self.cli("auto","--assistant","off")["auto"]["assistant"],"off")
+        self.assertIsNone(inbox.counts(tag.STATE))
+        inbox.downloads(tag.STATE,self.report("A"),now=100)
+        env={**os.environ,"TAG_STATE_DIR":str(tag.STATE)}
+        done=subprocess.run([sys.executable,"-B",str(tag.BASE/"tag"/"scripts"/"tag.py"),"progress"],capture_output=True,text=True,env=env)
+        self.assertEqual(json.loads(done.stdout)["inbox"],{"waiting":1,"for_the_person":0,"see":"./run inbox"})
 
 if __name__=="__main__":
     unittest.main()

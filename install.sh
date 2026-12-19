@@ -35,6 +35,7 @@ This is a pointer. The skill is installed in "$here".
 8. Health checks, tidying, library questions, what's new and adding a title: see "Housekeeping and questions" in tag/SKILL.md. Anything that changes or deletes is listed first and done only after the person's yes.
 9. Fixing one title (wrong match, replacing a picture), kept copies of removed files, and the switches for running by itself: see "Running by itself, and fixing things by hand" in tag/SKILL.md.
 10. Quiet hours, alerts, undo and clearing old kept copies: see "Looking after itself" in tag/SKILL.md.
+11. After a run with no arguments, when its result or the progress command shows inbox, run the launcher's inbox command and deal with each item as "The inbox" in tag/SKILL.md says. It holds what the listener left for an assistant: downloads to judge, logos to make, pictures to look at.
 7. First use: run the launcher's setup command and ask the person the first-run questions in tag/SKILL.md (folders, what to fill, keys, other video folders, Sonarr and Radarr) before doing anything else.
 6. Removing files ("remove all banners"): run the launcher's remove command without --confirm first, report the counts, and add --confirm only after a clear yes.
 4. If doctor shows a key as not available, explain that the free provider keys go in "$here/keys" (see README.md) and never ask for a key in chat.

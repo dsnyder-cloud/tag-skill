@@ -12,6 +12,8 @@ import sys
 import threading
 import time
 
+import inbox
+
 SETTLE = 90        # seconds to wait after an import before working on the folder
 RETRY = 300        # wait before trying a folder again (another run is going, the share is away, the file is new)
 CATCH_UP = 3600    # ask the managers what was imported, in case a message was lost
@@ -73,7 +75,10 @@ def hook_folder(roots, payload):
 
 class Listener:
     def __init__(self, state, roots, run, imports, clock=time.time, settings=lambda: {}, notify=lambda text: None,
-                 heal=lambda: [], shares=shares, reconnect=reconnect, later=None, upkeep=lambda: None, busy=lambda: False, taken=lambda: False):
+                 heal=lambda: [], shares=shares, reconnect=reconnect, later=None, upkeep=lambda: None, busy=lambda: False, taken=lambda: False,
+                 helper=None):
+        self.helper, self.asked = helper, 0   # helper: starts the person's assistant on the inbox; asked: when the inbox was last looked at
+        self.state = Path(state)
         self.taken = taken   # another run is making markers already: the listener's own wait
         self.upkeep, self.busy = upkeep, busy   # busy: another Tag run is working; markers stand back until it is done
         self.later, self.marking = later, None   # later: starts, checks and stops a markers run that works in the background
@@ -164,6 +169,7 @@ class Listener:
                 self.note("could not check Sonarr and Radarr: " + str(err)[:100])
             return
         left = ["%s: %s" % (name, row.get("release")) for name in ("sonarr", "radarr") for row in (report.get(name) or {}).get("needs_attention") or ()]
+        inbox.downloads(self.state, report, self.clock())   # what is left to judge waits in the inbox for an assistant or the person
         with self.lock:
             if report.get("repairs"):
                 self.note("upkeep: %d repair(s) in Sonarr and Radarr" % report["repairs"])
@@ -255,6 +261,7 @@ class Listener:
             result = self.later.poll()
             if result:
                 self.marked(*result)
+        self.offer(now)
         busy = bool((self.marking or any(key.startswith(MARKERS) for key in self.data["queue"])) and self.busy())
         with self.lock:
             due = sorted((entry["due"], folder) for folder, entry in self.data["queue"].items() if entry["due"] <= now)
@@ -318,6 +325,31 @@ class Listener:
         if outcome != "done" and folder not in self.data["queue"]:
             self.alert("import " + folder, "could not handle an import\n%s\n%s" % (folder, detail or "no reason given"))
         return folder, outcome
+
+    def offer(self, now):
+        """When the inbox holds something new and the person named an assistant, start it. It works beside everything else."""
+        if not self.helper:
+            return
+        ended = self.helper.poll()
+        if ended:
+            with self.lock:
+                self.note("assistant %s; %d item(s) still waiting in the inbox" % (ended, inbox.waiting_count(self.state)))
+                self.save()
+        if now - self.asked < 60 or not self.helper.ready():
+            return
+        self.asked = now
+        ids = inbox.to_offer(self.state, now)
+        if not ids:
+            return
+        inbox.offered(self.state, ids, now)   # counted even when it cannot be started, so a broken command is not tried every minute
+        try:
+            self.helper.start(len(ids))
+            text = "assistant started for %d inbox item(s)" % len(ids)
+        except (OSError, ValueError) as err:
+            text = "the assistant could not be started: " + str(err)[:120]
+        with self.lock:
+            self.note(text)
+            self.save()
 
     def pause_markers(self, now, why="an import"):
         self.later.stop()
@@ -403,6 +435,10 @@ def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None
         def watch():
             _, errors = job.communicate()
             out.close()
+            try:
+                inbox.rows(state, json.loads((Path(state) / "full-run.json").read_text()).get("titles"))
+            except (OSError, ValueError, AttributeError):
+                pass
             if job.returncode and "Resource temporarily unavailable" not in (errors or ""):
                 lines = (errors or "").strip().splitlines()
                 problem("the regular full run ended with an error\n" + (lines[-1][:200] if lines else "no message"))
@@ -437,6 +473,8 @@ def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None
         if report.get("stopped"):
             return "later", "busy"
         rows = report.get("titles") or []
+        if state is not None:
+            inbox.rows(state, rows)   # nobody watched this run: logos to make and new pictures to look at wait in the inbox
         if not everything and any("retry after it settles" in issue for row in rows for issue in row.get("issues", [])):
             return "later", NEW
         made = sum(len(row.get("created") or []) for row in rows)
@@ -515,12 +553,13 @@ def status(state):
 
 
 def serve(state, roots, launcher, imports, keys_dir, port=PORT, settings=lambda: {}, notify=lambda text: None, heal=lambda: [], upkeep=lambda: None):
+    helper = inbox.Assistant(Path(launcher).parent, state, lambda: settings().get("assistant"))
     state = Path(state)
     with (state / "lock-listen").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)   # one listener only
         box = []
         listener = Listener(state, roots, run_tag(launcher, settings, state, lambda text: box[0].alert("full run", text)), imports,
-                            settings=settings, notify=notify, heal=heal, later=Markers(launcher, state), upkeep=upkeep, busy=lambda: running(state), taken=lambda: running(state, "lock-markers"))
+                            settings=settings, notify=notify, heal=heal, later=Markers(launcher, state), upkeep=upkeep, busy=lambda: running(state), taken=lambda: running(state, "lock-markers"), helper=helper)
         box.append(listener)
         server = http.server.ThreadingHTTPServer(("0.0.0.0", port), listener.handler(token(keys_dir, state)))
         with listener.lock:

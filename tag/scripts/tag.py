@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sys
 import subprocess
@@ -21,6 +22,7 @@ from xml.etree import ElementTree as ET
 from PIL import Image
 import engine as e
 import care
+import inbox
 import listen
 import mend
 import more
@@ -1696,7 +1698,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request","activity","trailers","match","replace","kept","auto","undo"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request","activity","trailers","match","replace","kept","auto","undo","inbox"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
@@ -1736,6 +1738,10 @@ def main():
     parser.add_argument("--notify",help='With auto: a command that delivers an alert (the text is added as its last argument), or "off"')
     parser.add_argument("--upkeep",choices=("on","off"),help="With auto: a plain run and the listener (hourly) also keep Sonarr's and Radarr's Activity in order")
     parser.add_argument("--replace-problems",choices=("on","off"),help="With auto: an assistant may reject a wrong release or fetch a damaged video again without asking each time")
+    parser.add_argument("--assistant",help='With auto: the command that starts an assistant on Tag\'s inbox when something waits there (the request is added as its last argument), or "off"')
+    parser.add_argument("--settled",metavar="ID",help="With inbox: this item is dealt with; take it out")
+    parser.add_argument("--leave",metavar="ID",help="With inbox: set this item aside for the person (give --why)")
+    parser.add_argument("--why",help="With inbox --leave: the reason, in a sentence")
     parser.add_argument("--daily-summary",choices=("on","off"),help="With auto: one alert a day saying what Tag did")
     parser.add_argument("--older-than",type=int,help="With kept: the sets at least this many days old (delete them with --confirm)")
     parser.add_argument("--run",help="With undo: the run whose files to list or remove")
@@ -1769,6 +1775,15 @@ def main():
             auto["quiet"]=None if args.quiet=="off" else args.quiet
         if args.notify:
             auto["notify"]=None if args.notify=="off" else args.notify
+        if args.assistant:
+            if args.assistant!="off":
+                try:
+                    first=shlex.split(args.assistant)[:1]
+                except ValueError:
+                    first=[]
+                if not first or not os.path.isabs(first[0]) or not shutil.which(first[0]):
+                    parser.error("--assistant is a command this computer can run, starting with the full path to the program, or \"off\"")
+            auto["assistant"]=None if args.assistant=="off" else args.assistant
         for key,value in (("tidy",args.tidy or args.auto),("top_up",args.top_up),("adopt_markers",args.adopt_markers),("daily_summary",args.daily_summary),
                           ("upkeep",args.upkeep),("replace_problems",args.replace_problems)):
             if value:
@@ -1789,6 +1804,7 @@ def main():
         return {**({"details_counted_as_done":marked} if marked is not None else {}),"auto":{"tidy":bool(auto.get("tidy")),"top_up":bool(auto.get("top_up")),"adopt_markers":bool(auto.get("adopt_markers")),
                         "full_run_hours":auto.get("full_run_hours") or 0,"quiet":auto.get("quiet") or "off",
                         "alerts":"on" if auto.get("notify") else "off","daily_summary":bool(auto.get("daily_summary")),
+                        "assistant":auto.get("assistant") or "off",
                         "upkeep":bool(auto.get("upkeep")),"replace_problems":bool(auto.get("replace_problems")),
                         "trailers_per_run":auto.get("trailers_per_run",TRAILERS_PER_RUN),"trailer_sign_in":auto.get("trailer_sign_in") or "off"},
                 "meaning":{"tidy":"the listener tidies a title's left-behind files before filling it after an import",
@@ -1798,11 +1814,12 @@ def main():
                            "quiet":"hours when a full run pauses its marker work; imports are still handled",
                            "alerts":"the listener runs the person's alert command when something goes wrong (an import fails, the share or the managers stay away)",
                            "daily_summary":"one alert a day saying what Tag did",
+                           "assistant":"off, or the command the listener runs when Tag's inbox holds something new (a download to judge, a logo to make, a picture to look at): any assistant with a command line; it is started only then, at most once a day and three times for the same item",
                            "trailer_sign_in":"off, or a browser whose sign-in to the video site is used when a trailer download is refused or needs a sign-in; the person's own account, so only at their request",
                            "trailers_per_run":"when trailers are turned on in kinds: the most an ordinary run downloads (0 = no limit); ./run trailers fetches all",
                            "upkeep":"a plain run, and the listener every hour, apply activity's safe repairs in Sonarr and Radarr; the listener alerts about what is left",
                            "replace_problems":"the person's standing yes: a wrong release may be rejected and a damaged library video fetched again (activity --reject / --redownload) without asking each time"}}
-    if args.tidy or args.top_up or args.adopt_markers or args.details_done or args.quiet or args.notify or args.daily_summary or args.upkeep or args.replace_problems or args.trailers_per_run is not None or args.trailer_sign_in or args.full_run_hours is not None:
+    if args.tidy or args.top_up or args.adopt_markers or args.details_done or args.quiet or args.notify or args.assistant or args.daily_summary or args.upkeep or args.replace_problems or args.trailers_per_run is not None or args.trailer_sign_in or args.full_run_hours is not None:
         parser.error("Those options belong to auto")
     if args.mode=="kept":
         if sum(x is not None for x in (args.restore,args.forget,args.older_than))>1:
@@ -1865,7 +1882,25 @@ def main():
     if args.mode=="activity":
         if bool(args.import_id)+bool(args.reject_id)+bool(args.redownload)>1:
             parser.error("activity takes one of --import, --reject, --redownload at a time")
-        return mend.activity(this,args.confirm,args.import_id,args.reject_id,args.redownload)
+        report=mend.activity(this,args.confirm,args.import_id,args.reject_id,args.redownload)
+        if args.confirm and (args.import_id or args.reject_id):
+            inbox.remove(STATE,download=args.import_id or args.reject_id)   # judged: it leaves the inbox
+        return report
+    if args.mode=="inbox":
+        if args.settled and args.leave:
+            parser.error("inbox takes --settled or --leave, one item at a time")
+        if args.leave:
+            if not (args.why or "").strip():
+                parser.error("--leave needs --why \"the reason\"")
+            item=inbox.leave(STATE,args.leave,args.why.strip())
+            if not item:
+                parser.error("No inbox item has that id")
+            care.alert(auto.get("notify"),"Tag: something needs you\n%s\n%s"%(item["about"],item["left"]["why"]))
+        elif args.settled and not inbox.remove(STATE,args.settled):
+            parser.error("No inbox item has that id")
+        return inbox.listing(STATE,bool(auto.get("replace_problems")))
+    if args.settled or args.leave or args.why:
+        parser.error("--settled, --leave and --why belong to inbox")
     if args.auto or args.about or args.find or args.type or args.tmdb or args.tvdb or args.profile or args.search or args.import_id or args.reject_id or args.redownload:
         parser.error("Those options belong to tidy, library, request or activity")
     if args.mode=="upcoming":
@@ -2029,13 +2064,15 @@ if __name__=="__main__":
                                 "needs_attention":[{"in":name,**row} for name in MANAGERS for row in (found.get(name) or {}).get("needs_attention") or ()]}
         except (OSError,ValueError):
             pass
+        if inbox.counts(STATE):
+            result["inbox"]=inbox.counts(STATE)   # left by the listener for an assistant or the person
         print(json.dumps(result,ensure_ascii=False,indent=2))
         sys.exit(0)
     if sys.argv[1:]==["stop"]:  # asks a run to end cleanly before its next title
         (STATE/"stop-request").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
         print(json.dumps({"stop":"requested","note":"The run ends after the title it is working on"},indent=2))
         sys.exit(0)
-    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"],["health"],["library"],["news"],["request"],["activity"],["undo"],["kinds"]) or (sys.argv[1:2]==["auto"] and "--details-done" not in sys.argv) or sys.argv[1:] in (["settings"],["doctor"],["kept"]):  # they need no library lock, so they answer during a run too
+    if sys.argv[1:2] in (["managers"],["listen"],["setup"],["upcoming"],["downloads"],["health"],["library"],["news"],["request"],["activity"],["undo"],["kinds"],["inbox"]) or (sys.argv[1:2]==["auto"] and "--details-done" not in sys.argv) or sys.argv[1:] in (["settings"],["doctor"],["kept"]):  # they need no library lock, so they answer during a run too
         try:
             print(json.dumps(main(),ensure_ascii=False,indent=2))
         except (ValueError,OSError,e.TagError) as err:
@@ -2085,6 +2122,8 @@ if __name__=="__main__":
             result=main()
             if upkeep:
                 result["activity"]=upkeep
+            if not sys.argv[1:] and inbox.counts(STATE):
+                result["inbox"]=inbox.counts(STATE)   # a plain run ends with what the listener left to judge
             if woke:
                 result["listener_note"]="The listener "+woke
             print(json.dumps(result,ensure_ascii=False,indent=2))

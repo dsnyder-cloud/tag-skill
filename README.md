@@ -214,6 +214,14 @@ that appear later. Both are off until you ask.
 The listener also looks after itself: if this computer's address changes it corrects its own
 webhook in Sonarr and Radarr, and on a Mac it reconnects the media share when that drops.
 
+Some things need judgement or a tool the listener doesn't have: a download that might be the
+wrong film, a title with no logo anywhere, a new picture nobody has looked at. The listener puts
+those in Tag's inbox, and whichever assistant you use next deals with them when you run Tag
+(`./run inbox` shows the list). If your assistant has a command line, Tag can also start it by
+itself when something lands in the inbox: tell the assistant "have tag start you when its inbox
+has something". It's one setting, the command to run, so changing assistants later means changing
+that one line. Nothing is started while the inbox is empty, and it's off until you ask.
+
 An import is handled right away even when a full run is in progress: Tag does the new title
 beside the full run, which carries on. Skip markers take the longest, so the listener makes them
 last, behind everything else. The same goes for a full run: once details, artwork and trailers
