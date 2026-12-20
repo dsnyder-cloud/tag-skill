@@ -33,7 +33,7 @@ import uuid
 import xml.etree.ElementTree as ET
 import zlib
 
-VERSION = "1.13.1"
+VERSION = "1.14.0"
 VIDEO_EXTENSIONS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".wmv", ".mpg", ".mpeg", ".ts", ".m2ts", ".iso"}
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -65,7 +65,7 @@ NFO_FIELDS = {
     "movie": ["title", "originaltitle", "sorttitle", "year", "premiered", "tagline", "plot", "runtime", "mpaa",
               "genre[]", "studio[]", "country[]", "director[]", "credits[]", "tag[]", "uniqueid:tmdb", "uniqueid:imdb"],
     "tvshow": ["title", "originaltitle", "sorttitle", "year", "premiered", "plot", "mpaa", "status",
-               "genre[]", "studio[]", "tag[]", "uniqueid:tvdb", "uniqueid:tmdb", "uniqueid:imdb"],
+               "genre[]", "studio[]", "country[]", "tag[]", "uniqueid:tvdb", "uniqueid:tmdb", "uniqueid:imdb"],
     "season": ["title", "seasonnumber", "premiered", "plot"],
     "episodedetails": ["title", "season", "episode", "aired", "plot", "runtime", "director[]", "credits[]",
                        "uniqueid:tvdb", "uniqueid:tmdb", "uniqueid:imdb"],
@@ -277,13 +277,21 @@ def update_nfo(text, tag, fields):
 NFO_COMPLETE = {
     "movie": ["originaltitle", "year", "premiered", "tagline", "plot", "runtime", "mpaa", "genre[]", "studio[]", "country[]", "director[]",
               "credits[]", "uniqueid:tmdb", "uniqueid:imdb", "rating", "actor", "set", "status", "trailer"],
-    "tvshow": ["originaltitle", "year", "premiered", "plot", "mpaa", "status", "genre[]", "studio[]", "uniqueid:tvdb", "uniqueid:tmdb",
+    "tvshow": ["originaltitle", "year", "premiered", "plot", "mpaa", "status", "genre[]", "studio[]", "country[]", "uniqueid:tvdb", "uniqueid:tmdb",
                "uniqueid:imdb", "rating", "actor", "enddate", "trailer"],
     "episodedetails": ["aired", "plot", "runtime", "director[]", "credits[]", "uniqueid:tmdb", "rating", "actor"],
 }
 # Many titles never have these, so on their own they are no reason to keep asking TMDB.
 # A trailer isn't among them (1.12.0): a new title's often appears later, so Tag keeps looking.
 NFO_OPTIONAL = {"set", "tagline", "enddate", "originaltitle", "country[]"}
+# TMDB's own English names for the country codes it gives as a show's origin, used only when it lists no production country.
+COUNTRY_NAMES = {"US": "United States of America", "GB": "United Kingdom", "CA": "Canada", "AU": "Australia", "NZ": "New Zealand", "IE": "Ireland",
+                 "FR": "France", "DE": "Germany", "ES": "Spain", "IT": "Italy", "JP": "Japan", "KR": "South Korea", "CN": "China", "IN": "India",
+                 "SE": "Sweden", "NO": "Norway", "DK": "Denmark", "FI": "Finland", "IS": "Iceland", "NL": "Netherlands", "BE": "Belgium",
+                 "MX": "Mexico", "BR": "Brazil", "PL": "Poland", "IL": "Israel", "ZA": "South Africa", "AT": "Austria", "CH": "Switzerland"}
+# Names Tag began to add in a later version. A file checked before that is looked at once more for them, even when they are
+# optional and its next check isn't due; after that they are like any other (the file's record then lists them under "sought").
+NFO_NEWER = {"tvshow": {"country[]"}}
 MIN_VOTES = 5  # a TMDB score from fewer votes says too little
 
 
@@ -3584,9 +3592,10 @@ class App:
             self.details_put(path, state)
         # Something Tag added once and someone took out again stays out.
         wanted = [n for n in missing or [] if n not in state.get("added", [])]
-        if not set(wanted) - NFO_OPTIONAL and state:
+        newer = [n for n in wanted if n in NFO_NEWER.get(tag, ()) and n not in state.get("sought", [])]
+        if not set(wanted) - NFO_OPTIONAL and state and not newer:
             return None
-        if not wanted or state.get("next", 0) > now:
+        if not wanted or (state.get("next", 0) > now and not newer):
             return None
         return text, version, wanted
 
@@ -3605,6 +3614,7 @@ class App:
         tries = state.get("tries", 0) + 1
         left = [n for n in wanted if n not in added]
         self.details_put(path, {**state, "added": state.get("added", []) + added, "missing": left, "tries": tries,
+                                "sought": sorted(set(state.get("sought", [])) | (set(wanted) & NFO_NEWER.get(tag, set()))),
                                 "next": now + (self.DETAILS_RECHECK if tries < 5 else 30 * 24 * 3600)})
         return bool(added)
 
@@ -3653,6 +3663,8 @@ class App:
                 "mpaa": next((r.get("rating") for r in (data.get("content_ratings") or {}).get("results") or [] if r.get("iso_3166_1") == "US" and r.get("rating")), ""),
                 "status": {"Returning Series": "Continuing", "Canceled": "Ended"}.get(data.get("status"), data.get("status")), "enddate": data.get("last_air_date") if ended else "",
                 "genre[]": names(data.get("genres")), "studio[]": names(data.get("networks"))[:1],
+                # 1.14.0: where a show was made. TMDB's production countries by name; else its origin countries, for the codes Tag can name.
+                "country[]": names(data.get("production_countries")) or [COUNTRY_NAMES[c] for c in data.get("origin_country") or [] if c in COUNTRY_NAMES],
                 "uniqueid:tvdb": str(tvdb_id or ""), "uniqueid:tmdb": str(data.get("id") or ""), "uniqueid:imdb": (data.get("external_ids") or {}).get("imdb_id") or "",
                 "rating": manager_rating(managed.get("ratings")) or tmdb_rating(data), "actor": tmdb_people((data.get("aggregate_credits") or {}).get("cast"), 30),
                 "trailer": self.services.trailer("tv", tmdb_id, data, tvdb_id) if trailer else ""}

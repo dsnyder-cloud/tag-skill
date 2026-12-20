@@ -904,6 +904,25 @@ class Fixture(unittest.TestCase):
             app.adopt_edl=False
             self.assertIsNone(app.intro_work(video,time.time()))
 
+    def test_show_country_is_added(self):
+        """A show's details get the country it was made in: only added, and a country that is there is left as it is."""
+        import engine
+        class Web:
+            def __init__(self, data): self.data = data
+            def tmdb_complete(self, path, more): return self.data
+            def radarr_movies(self, kind): return []
+            def trailer(self, *a): return ""
+        show = lambda data: engine.App.show_details(types.SimpleNamespace(services=Web(data)), 1, 2, trailer=False)
+        self.assertEqual(show({"id": 1, "production_countries": [{"iso_3166_1": "GB", "name": "United Kingdom"}], "origin_country": ["US"]})["country[]"], ["United Kingdom"])
+        self.assertEqual(show({"id": 1, "production_countries": [], "origin_country": ["GB", "ZZ"]})["country[]"], ["United Kingdom"])
+        self.assertEqual(show({"id": 1})["country[]"], [])
+        text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tvshow>\n  <title>Example</title>\n  <genre>Comedy</genre>\n</tvshow>\n"
+        self.assertIn("country[]", engine.nfo_missing(text, "tvshow"))
+        result, added = engine.complete_nfo(text, "tvshow", {"country[]": ["United Kingdom"]})
+        self.assertEqual((added, "<country>United Kingdom</country>" in result, "<genre>Comedy</genre>" in result), (["country[]"], True, True))
+        again, added = engine.complete_nfo(result.replace("United Kingdom", "Ireland"), "tvshow", {"country[]": ["United Kingdom"]})
+        self.assertEqual((added, "Ireland" in again, "United Kingdom" in again), ([], True, False))
+
     def test_details_counted_as_done(self):
         (self.title/"movie.nfo").write_text("<movie><title>Test</title></movie>")
         roots={"movie":str(self.movies)}

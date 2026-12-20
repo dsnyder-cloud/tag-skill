@@ -37,7 +37,7 @@ If the person wants to skip a topic, leave it at its default and move on; `./run
 - logos fills missing clear logos alone.
 - markers detects TV intros and credits using local audio, timing services and automatic visual analysis of unresolved segments. Retain existing third-party EDL files. Only update a marker file if the skill still owns its exact contents.
 - complete combines fill and markers in two passes: details, artwork and logos for every title first, then markers, which are slow, last. On a bare run with saved thumbnail folders the thumbnails come between the two.
-- enrich explicitly adds missing details to existing NFOs with backups. Do not use it to replace selected artwork or existing fields.
+- enrich explicitly adds missing details to existing NFOs with backups. Do not use it to replace selected artwork or existing fields. Since 1.14.0 a show's details include the country it was made in (`<country>`, from TMDB), as a movie's already did; shows checked before that are looked at once more for it.
 
 ## Timing and speed
 
