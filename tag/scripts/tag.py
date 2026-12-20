@@ -1739,6 +1739,7 @@ def main():
     parser.add_argument("--notify",help='With auto: a command that delivers an alert (the text is added as its last argument), or "off"')
     parser.add_argument("--upkeep",choices=("on","off"),help="With auto: a plain run and the listener (hourly) also keep Sonarr's and Radarr's Activity in order")
     parser.add_argument("--replace-problems",choices=("on","off"),help="With auto: an assistant may reject a wrong release or fetch a damaged video again without asking each time")
+    parser.add_argument("--announce",help='With auto: a command that says a title was added once the listener has finished it (the text, such as "Added: Title", is its last argument), or "off"')
     parser.add_argument("--after-run",help='With auto: a command started when a run that may have written files ends (nothing is added to it), or "off"')
     parser.add_argument("--assistant",help='With auto: the command that starts an assistant on Tag\'s inbox when something waits there (the request is added as its last argument), or "off"')
     parser.add_argument("--settled",metavar="ID",help="With inbox: this item is dealt with; take it out")
@@ -1777,6 +1778,8 @@ def main():
             auto["quiet"]=None if args.quiet=="off" else args.quiet
         if args.notify:
             auto["notify"]=None if args.notify=="off" else args.notify
+        if args.announce:
+            auto["announce"]=None if args.announce=="off" else args.announce
         if args.after_run:
             auto["after_run"]=None if args.after_run=="off" else args.after_run
         if args.assistant:
@@ -1808,6 +1811,7 @@ def main():
         return {**({"details_counted_as_done":marked} if marked is not None else {}),"auto":{"tidy":bool(auto.get("tidy")),"top_up":bool(auto.get("top_up")),"adopt_markers":bool(auto.get("adopt_markers")),
                         "full_run_hours":auto.get("full_run_hours") or 0,"quiet":auto.get("quiet") or "off",
                         "alerts":"on" if auto.get("notify") else "off","daily_summary":bool(auto.get("daily_summary")),"after_run":"on" if auto.get("after_run") else "off",
+                        "announce":"on" if auto.get("announce") else "off",
                         "assistant":auto.get("assistant") or "off",
                         "upkeep":bool(auto.get("upkeep")),"replace_problems":bool(auto.get("replace_problems")),
                         "trailers_per_run":auto.get("trailers_per_run",TRAILERS_PER_RUN),"trailer_sign_in":auto.get("trailer_sign_in") or "off"},
@@ -1819,12 +1823,13 @@ def main():
                            "alerts":"the listener runs the person's alert command when something goes wrong (an import fails, the share or the managers stay away)",
                            "daily_summary":"one alert a day saying what Tag did",
                            "after_run":"the person's command is started whenever a run that may have written files ends, so that whatever keeps its own list of the library looks again",
+                           "announce":"the person's command is run with one line (Added: Title) when the listener has finished a newly imported title, details and pictures included: for a message on a TV or a phone",
                            "assistant":"off, or the command the listener runs when Tag's inbox holds something new (a download to judge, a logo to make, a picture to look at): any assistant with a command line; it is started only then, at most once a day and three times for the same item",
                            "trailer_sign_in":"off, or a browser whose sign-in to the video site is used when a trailer download is refused or needs a sign-in; the person's own account, so only at their request",
                            "trailers_per_run":"when trailers are turned on in kinds: the most an ordinary run downloads (0 = no limit); ./run trailers fetches all",
                            "upkeep":"a plain run, and the listener every hour, apply activity's safe repairs in Sonarr and Radarr; the listener alerts about what is left",
                            "replace_problems":"the person's standing yes: a wrong release may be rejected and a damaged library video fetched again (activity --reject / --redownload) without asking each time"}}
-    if args.tidy or args.top_up or args.adopt_markers or args.details_done or args.quiet or args.notify or args.after_run or args.assistant or args.daily_summary or args.upkeep or args.replace_problems or args.trailers_per_run is not None or args.trailer_sign_in or args.full_run_hours is not None:
+    if args.tidy or args.top_up or args.adopt_markers or args.details_done or args.quiet or args.notify or args.announce or args.after_run or args.assistant or args.daily_summary or args.upkeep or args.replace_problems or args.trailers_per_run is not None or args.trailer_sign_in or args.full_run_hours is not None:
         parser.error("Those options belong to auto")
     if args.mode=="kept":
         if sum(x is not None for x in (args.restore,args.forget,args.older_than))>1:

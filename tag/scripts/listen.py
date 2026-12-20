@@ -5,6 +5,7 @@ import hmac
 import http.server
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import secrets
 import subprocess
@@ -12,12 +13,14 @@ import sys
 import threading
 import time
 
+import care
 import inbox
 
 SETTLE = 90        # seconds to wait after an import before working on the folder
 RETRY = 300        # wait before trying a folder again (another run is going, the share is away, the file is new)
 CATCH_UP = 3600    # ask the managers what was imported, in case a message was lost
 TRIES = 12
+ANNOUNCE_GAP = 6 * 3600   # a title announced once is not announced again for this long
 PORT = 8793
 FULL = "(full run)"   # the queue entry for a regular run of everything
 MARKERS = "(markers) "   # queue entries for a show's skip markers, made after its details so other imports never wait for them
@@ -445,6 +448,8 @@ def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None
         threading.Thread(target=watch, daemon=True).start()
         return "done", "started"
 
+    told = {}   # folder: when it was last announced
+
     def run(folder):
         everything = folder == FULL
         if everything and state is not None:
@@ -482,6 +487,12 @@ def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None
         if not everything and any("Tag will retry later" in issue for issue in issues):   # a service was away: this import is not finished
             return "later", issues[0][:140]
         arriving = sum(row.get("unsettled") or 0 for row in rows)
+        # One line per title, not per episode: when several episodes of a show arrive in a row, only the first is announced.
+        if not everything and made and not arriving and not issues and settings().get("announce") and time.time() - told.get(folder, 0) > ANNOUNCE_GAP:
+            told[folder] = time.time()
+            # The title is whole now (details and pictures): the person's own command says so, on a TV or wherever it sends it.
+            episodes = sorted({m.group(0).upper() for row in rows for name in row.get("created") or [] for m in [re.search(r"[Ss]\d{1,3}[Ee]\d{1,3}", str(name))] if m})
+            care.alert(settings()["announce"], "Added: " + re.sub(r"\s*[\[{(](tmdb|tvdb|imdb)[^\])}]*[\])}]", "", Path(folder).name).strip() + (" " + ", ".join(episodes[:3]) if episodes else ""))
         return "done", "%d files made" % made + ("; %d episode(s) %s" % (arriving, STILL) if arriving else "") + ("; " + issues[0][:100] if issues else "")
     return run
 

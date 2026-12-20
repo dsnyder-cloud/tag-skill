@@ -945,7 +945,7 @@ class Fixture(unittest.TestCase):
         with Picture.open(poster) as now:
             self.assertEqual((now.format,now.size),("JPEG",(50,75)))
         self.assertEqual(len(tag.kept()["sets"]),1)
-        off={"quiet":"off","alerts":"off","daily_summary":False,"after_run":"off","assistant":"off","upkeep":False,"replace_problems":False,"trailers_per_run":40,"trailer_sign_in":"off"}
+        off={"quiet":"off","alerts":"off","daily_summary":False,"after_run":"off","announce":"off","assistant":"off","upkeep":False,"replace_problems":False,"trailers_per_run":40,"trailer_sign_in":"off"}
         self.assertEqual(self.cli("auto")["auto"],{"tidy":False,"top_up":False,"adopt_markers":False,"full_run_hours":0,**off})
         self.cli("tidy","--auto","on")
         saved=self.cli("auto","--top-up","on","--adopt-markers","on","--full-run-hours","24")["auto"]
@@ -960,6 +960,8 @@ class Fixture(unittest.TestCase):
         self.assertFalse(tag.care.after_run("/no/such/command"))                       # a missing command never stops a run
         self.assertIsNone(tag.care.after_run(None))
         self.assertEqual(self.cli("auto","--after-run","off")["auto"]["after_run"],"off")
+        self.assertEqual(self.cli("auto","--announce","/bin/echo")["auto"]["announce"],"on")
+        self.assertEqual(self.cli("auto","--announce","off")["auto"]["announce"],"off")
         self.assertEqual(self.cli_error("auto","--quiet","25:00-07:00"),2)
         self.cli("configure","--movies",str(self.movies),"--default","audit")
         self.assertEqual(json.loads(tag.CONFIG.read_text())["auto"]["full_run_hours"],24)
@@ -1956,6 +1958,23 @@ class Inbox(unittest.TestCase):
         launcher.chmod(0o755)
         self.assertEqual(listen.run_tag(launcher,state=tag.STATE)(str(self.title)),("done","1 files made"))
         self.assertEqual([(row["kind"],row["about"]) for row in self.cli("inbox")["waiting"]],[("logo",str(self.title))])
+        # Announced once it is whole: the person's command gets one line. Not with a problem, and not when nothing was made.
+        said=self.root/"said.txt"
+        teller=self.root/"tell"
+        teller.write_text("#!/bin/sh\nprintf '%s\\n' \"$1\" >> '"+str(said)+"'\n")
+        teller.chmod(0o755)
+        import shlex
+        how=lambda:{"announce":shlex.quote(str(teller))}
+        run=listen.run_tag(launcher,settings=how,state=tag.STATE)
+        self.assertEqual(run(str(self.title))[0],"done")
+        self.assertEqual(said.read_text(),"Added: "+self.title.name+"\n")
+        launcher.write_text("#!/bin/sh\ncat <<'END'\n"+json.dumps({"titles":[{"path":str(self.title),"created":[],"issues":[]}]})+"\nEND\n")
+        listen.run_tag(launcher,settings=how,state=tag.STATE)(str(self.title))
+        launcher.write_text("#!/bin/sh\ncat <<'END'\n"+json.dumps({"titles":[{"path":str(self.title),"created":["Show - S02E03 - Name.nfo"],"issues":[]}]})+"\nEND\n")
+        run(str(self.title))   # the same title again, soon after: its next episode is not announced
+        self.assertEqual(len(said.read_text().splitlines()),1)
+        listen.run_tag(launcher,settings=how,state=tag.STATE)(str(self.title))
+        self.assertEqual(said.read_text().splitlines()[1:],["Added: "+self.title.name+" S02E03"])
 
     def test_progress_and_settings_show_it(self):
         import inbox
