@@ -1,6 +1,6 @@
 ---
 name: tag
-description: Maintain movie and television library metadata, artwork, clear logos and intro or credit markers using the standalone Tag CLI. Use for $tag and explicit Tag media library requests. Excludes Git tags and editing or deploying the Synology application.
+description: Index photos, make thumbnails, and maintain movie and TV metadata, artwork, clear logos and intro or credit markers using the standalone Tag CLI. Use for $tag and explicit Tag media library requests. Excludes Git tags and editing or deploying the Synology application.
 ---
 
 # Tag
@@ -58,6 +58,25 @@ Start long runs in the background. `./run progress` can be asked at any time and
 ## Choosing what Tag fills
 
 Everything is on by default. `./run kinds` shows each kind and whether Tag fills it: nfo, poster, fanart, banner (with season banners), season-poster, logo, episode-thumb and markers. When the user says not to fill a kind from now on, save it with `./run kinds --off banner --off poster`; `--on` turns a kind back on. Change only the kinds the user named. A kind that is off is not made and not reported as missing, in every action, and files of that kind already in the library stay where they are (use remove if the user also wants them gone). The first run after a change opens every folder again.
+
+## Photo indexing
+
+`./run photos --folder "/absolute/photo/folder" --folder "/another/folder" --save`
+remembers the **complete** photo folder list and scans now. Without `--save` the
+given folders are one-time; `./run photos` rescans the remembered list. There is
+no automatic timer. `./run settings` shows saved photo folders and `./run progress`
+shows photo progress. This action does not scan videos, contact a photo service,
+or change movie, TV, or video-thumbnail settings.
+
+Tag keeps a private SQLite catalog in `.state/photos.sqlite3` with original and
+thumbnail paths relative to each root. It places a hidden JPEG `.name.ext.jpg`
+beside each supported photo (for example `.IMG_1234.heic.jpg`) for SMB media apps using adjacent artwork. Originals
+and existing sidecars are never changed. Images are EXIF-oriented, at most 960 px
+on their long edge, and saved without original metadata. JPEG, PNG, GIF (first
+frame), TIFF, WebP, BMP and supported HEIF/HEIC, AVIF and DNG are scanned; on macOS
+the system decoder is used when Pillow cannot read a modern or raw format.
+Hidden and linked files/folders are skipped. A scan defers files modified in the
+last two minutes, reports decode errors, and never deletes thumbnail files.
 
 ## Sonarr, Radarr and the listener
 

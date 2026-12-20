@@ -314,3 +314,15 @@ Intro times that Tag can't find by listening come from TheIntroDB (theintrodb.or
 (introdb.app); Tag sends them only a show's TheTVDB or IMDb id and the season and episode
 numbers. This product uses the TMDB API but is not endorsed or certified by TMDB. Metadata and
 artwork are also provided by TheTVDB (please consider supporting them) and fanart.tv.
+
+### Photo folders
+
+```sh
+./run photos --folder "/path/to/photos" --folder "/path/to/more photos" --save
+./run photos     # rescan the saved folders
+./run progress
+```
+
+`--save` replaces the saved photo folder list. Tag keeps its photo catalog local;
+hidden JPEG thumbnails sit beside originals so a media app on the same share
+can read them. This command does not modify original photos or video settings.

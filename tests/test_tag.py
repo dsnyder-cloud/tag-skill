@@ -2,6 +2,7 @@ import io
 import json
 import os
 import shlex
+import sqlite3
 import time
 import types
 from pathlib import Path
@@ -41,6 +42,62 @@ class Fixture(unittest.TestCase):
     def cli(self,*args):
         with patch.object(sys,"argv",["tag",*args]):
             return tag.main()
+
+    def test_photo_index_increments_and_uses_media_sidecars(self):
+        first=self.root/"phone"
+        second=self.root/"camera"
+        first.mkdir()
+        second.mkdir()
+        nested=first/"nested"
+        nested.mkdir()
+        path=nested/"portrait.JPG"
+        exif=Image.Exif()
+        exif[274]=6
+        Image.new("RGB",(1000,500),"orange").save(path,exif=exif)
+        original=path.read_bytes()
+        os.utime(path,(1,1))
+        other=second/"other.png"
+        Image.new("RGBA",(30,80),"red").save(other)
+        os.utime(other,(1,1))
+        (first/"outside").symlink_to(second,target_is_directory=True)
+        (first/".ignored").mkdir()
+        (first/".ignored"/"copy.jpg").write_bytes(original)
+        fresh=first/"fresh.jpg"
+        fresh.write_bytes(original)
+        result=self.cli("photos","--folder",str(first),"--folder",str(second),"--save")
+        self.assertEqual(result["summary"],dict(indexed=3,created=2,existing=0,deferred=1,issues=0))
+        adjacent=nested/".portrait.JPG.jpg"
+        with Image.open(adjacent) as image:
+            self.assertEqual(image.format,"JPEG")
+            self.assertEqual(image.size,(480,960))
+            self.assertFalse(image.getexif())
+        stamp=adjacent.stat().st_mtime_ns
+        self.assertEqual(path.read_bytes(),original)
+        self.assertEqual(self.cli("settings")["photo_folders"],[str(first),str(second)])
+        result=self.cli("photos")
+        self.assertEqual(result["summary"]["existing"],2)
+        self.assertEqual(result["summary"]["created"],0)
+        self.assertEqual(adjacent.stat().st_mtime_ns,stamp)
+        other.unlink()
+        self.cli("photos")
+        with sqlite3.connect(result["catalog"]) as db:
+            self.assertEqual(db.execute("SELECT path, thumbnail, status FROM photos ORDER BY path").fetchall(),
+                             [("fresh.jpg",None,"deferred"),("nested/portrait.JPG","nested/.portrait.JPG.jpg","ready")])
+        self.assertTrue((second/".other.png.jpg").exists())  # never remove a sidecar
+
+    def test_photos_never_overwrite_unusable_sidecar_or_follow_links(self):
+        folder=self.root/"pictures"
+        folder.mkdir()
+        path=folder/"a.png"
+        Image.new("RGB",(100,100),"green").save(path)
+        os.utime(path,(1,1))
+        sidecar=folder/".a.png.jpg"
+        sidecar.symlink_to(self.video)
+        outcome=self.cli("photos","--folder",str(folder))
+        self.assertEqual(outcome["summary"]["created"],0)
+        self.assertEqual(outcome["summary"]["issues"],1)
+        self.assertTrue(sidecar.is_symlink())
+        self.assertEqual(self.video.read_bytes(),b"fixture")
 
     def test_setup(self):
         self.assertTrue(self.cli()["setup_required"])

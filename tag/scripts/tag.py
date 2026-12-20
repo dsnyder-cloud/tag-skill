@@ -26,6 +26,7 @@ import inbox
 import listen
 import mend
 import more
+import photos
 import trailers
 import visual
 
@@ -1698,14 +1699,14 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request","activity","trailers","match","replace","kept","auto","undo","inbox"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","photos","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request","activity","trailers","match","replace","kept","auto","undo","inbox"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
     parser.add_argument("--target",help="One exact absolute title path from the current audit")
     parser.add_argument("--source",type=Path)
-    parser.add_argument("--folder",action="append",help="With thumbs: an extra video folder. Repeat for more")
-    parser.add_argument("--save",action="store_true",help="With thumbs: remember the given folders")
+    parser.add_argument("--folder",action="append",help="With thumbs or photos: a folder. Repeat for more")
+    parser.add_argument("--save",action="store_true",help="With thumbs or photos: remember the given folders")
     parser.add_argument("--limit",type=int,help="With trailers: fetch at most this many now")
     parser.add_argument("--trailer-sign-in",choices=(*trailers.BROWSERS,"off"),help="With auto: when the video site asks for a sign-in or turns trailer downloads away, use this browser's sign-in (off = never)")
     parser.add_argument("--trailers-per-run",type=int,help="With auto: the most trailers an ordinary run fetches (default 40, 0 for no limit)")
@@ -1947,6 +1948,22 @@ def main():
         s=services()
         return {"visual_reader":visual.reader(),"tools":{t:shutil.which(t) for t in TOOLS},"keys_available":{k:bool(s.key(k)) for k in e.KEY_NAMES},
                 "python":sys.version.split()[0],"configured":bool(config)}
+    if args.mode=="photos":
+        if roots or args.target or args.source or args.default or args.fast or args.confirm or args.kind:
+            parser.error("photos takes --folder, --save and --workers")
+        if args.save and not args.folder:
+            parser.error("photos --save requires an explicit --folder")
+        folders=args.folder or photos.configured(STATE)
+        if not folders:
+            return {"setup_required":True,"paths":"Photo folders, as repeatable --folder"}
+        photo_roots=thumb_folders(folders)
+        if any(p.is_relative_to(r) or Path(r).is_relative_to(p)
+               for p in photo_roots for r in (config.get("roots") or {}).values()):
+            parser.error("Photo folders must be outside the Movies and TV Shows folders")
+        if args.save:
+            photos.save_folders(STATE,photo_roots)
+        progress=Progress("photos",{"folders":[str(p) for p in photo_roots]},None,kind="-photos")
+        return photos.scan(photo_roots,STATE,os.environ.get("TMPDIR") or STATE,thumb_save,thumb_name,progress,args.workers)
     if args.mode=="thumbs":
         if roots or args.target or args.source or args.default or args.fast:
             parser.error("thumbs takes only --folder and --save")
@@ -1989,9 +2006,9 @@ def main():
     if args.kind or args.confirm or args.no_copy:
         parser.error("--kind, --confirm and --no-copy belong to remove")
     if args.folder or args.save:
-        parser.error("--folder and --save belong to thumbs")
+        parser.error("--folder and --save belong to thumbs or photos")
     if args.mode=="settings":
-        return config or {"setup_required":True,"first_run":"Ask the first-run questions in SKILL.md (./run setup lists them)"}
+        return {**config,"photo_folders":photos.configured(STATE)} if config or photos.configured(STATE) else {"setup_required":True,"first_run":"Ask the first-run questions in SKILL.md (./run setup lists them)"}
     if args.mode=="configure":
         if not roots or not args.default or args.target or args.source:
             parser.error("Supply all desired roots and --default together")
@@ -2046,6 +2063,8 @@ if __name__=="__main__":
         result=progress_report()
         if progress_paths("-thumbs")[0].exists():
             result["thumbs"]=progress_report("-thumbs")
+        if progress_paths("-photos")[0].exists():
+            result["photos"]=progress_report("-photos")
         if progress_paths("-priority")[0].exists():
             side=progress_report("-priority")
             if side.get("running"):
@@ -2089,7 +2108,8 @@ if __name__=="__main__":
         # trailer.mp4 files, so it starts at once whatever else is going and waits only for another trailer download.
         behind="--background" in sys.argv or (sys.argv[1:2]==["markers"] and "--priority" not in sys.argv)
         fetching=sys.argv[1:2]==["trailers"]
-        with (STATE/("lock-thumbs" if sys.argv[1:2]==["thumbs"] else "lock-markers" if behind else "lock-trailers" if fetching else "lock")).open("a") as lock, (STATE/"lock-priority").open("a") as side:
+        extra=sys.argv[1] if sys.argv[1:2] in (["thumbs"],["photos"]) else None
+        with (STATE/("lock-"+extra if extra else "lock-markers" if behind else "lock-trailers" if fetching else "lock")).open("a") as lock, (STATE/"lock-priority").open("a") as side:
             try:
                 if fetching:
                     if not free("lock-trailers"):
@@ -2101,7 +2121,7 @@ if __name__=="__main__":
                     claim(lock)
                 if behind:
                     SIDE,KIND,LANE=True,"-markers",lock
-                elif not fetching and sys.argv[1:2]!=["thumbs"]:
+                elif not fetching and not extra:
                     MAIN_LOCK=lock
             except OSError:
                 if "--priority" not in sys.argv:
@@ -2112,7 +2132,7 @@ if __name__=="__main__":
                 except OSError:
                     raise OSError(BUSY) from None
                 SIDE,KIND=True,"-priority"
-            if sys.argv[1:2]!=["thumbs"] and not SIDE:
+            if not extra and not SIDE:
                 (STATE/"stop-request").unlink(missing_ok=True)  # an old request must not end a new run
             woke=wake_listener() if not sys.argv[1:] else None
             upkeep=None
@@ -2126,7 +2146,7 @@ if __name__=="__main__":
             result=main()
             # Whatever keeps its own list of the library is told to look again: after every run but one that only reads.
             # A thumbnail run that made nothing says so, and is often a frequent job: that one stays quiet.
-            idle=result.get("action")=="thumbs" and not (result.get("summary") or {}).get("created")
+            idle=result.get("action")=="photos" or (result.get("action")=="thumbs" and not (result.get("summary") or {}).get("created"))
             if not idle and (sys.argv[1:2] or [saved().get("default")])[0] not in ("audit","configure","doctor","settings","kept"):
                 care.after_run((saved().get("auto") or {}).get("after_run"))
             if upkeep:
