@@ -6,6 +6,7 @@ SABnzbd is only read (the managers tell it what to remove)."""
 import collections
 import datetime
 import json
+import math
 import re
 import urllib.error
 import urllib.parse
@@ -246,17 +247,28 @@ def fetch_again(t, path, confirm):
     return report
 
 
-def gigabytes(text):
+def sabnzbd_metrics(queue):
+    """Keep the two binary-GiB readings and the UI warning counter separate."""
+    def gib(value):
+        try:
+            number = float(str(value))
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) and number >= 0 else None
+
     try:
-        return round(float(text))
+        warnings = int(str(queue.get("have_warnings")))
     except (TypeError, ValueError):
-        return None
+        warnings = None
+    return {"incomplete_downloads_free_gib": gib(queue.get("diskspace1")),
+            "completed_downloads_free_gib": gib(queue.get("diskspace2")),
+            "warning_count": warnings if warnings is not None and warnings >= 0 else None}
 
 
 def downloader(t):
     q = t.sabnzbd_get("queue", limit=1).get("queue") or {}
     out = {"status": q.get("status"), "paused": bool(q.get("paused")), "waiting": int(q.get("noofslots") or 0),
-           "free_gb": {"unfinished": gigabytes(q.get("diskspace1")), "finished": gigabytes(q.get("diskspace2"))}}
+           **sabnzbd_metrics(q)}
     try:
         value = t.sabnzbd_get("get_config", section="misc", keyword="pause_on_post_processing")
         out["pauses_while_unpacking"] = bool(int(((value.get("config") or {}).get("misc") or {}).get("pause_on_post_processing") or 0))

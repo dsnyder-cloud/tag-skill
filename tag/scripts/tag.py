@@ -166,7 +166,7 @@ def downloads(days=2, now=None):
         queue = sabnzbd_get("queue", limit=200).get("queue") or {}
         report["sabnzbd"] = {"status": queue.get("status"), "paused": bool(queue.get("paused")), "speed_mb_per_second": round(float(queue.get("kbpersec") or 0) / 1024, 1),
                              "left": queue.get("sizeleft"), "time_left": queue.get("timeleft"), "in_queue": queue.get("noofslots"),
-                             "free_gb": round(float(queue.get("diskspace1") or 0), 1),
+                             **mend.sabnzbd_metrics(queue),
                              "queue": [{"name": x.get("filename"), "status": x.get("status"), "percent": x.get("percentage"), "time_left": x.get("timeleft"),
                                         "category": x.get("cat")} for x in queue.get("slots") or []]}
         history = sabnzbd_get("history", limit=500).get("history") or {}

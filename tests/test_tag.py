@@ -659,6 +659,23 @@ class Fixture(unittest.TestCase):
         self.assertEqual(report["movies"],[{"movie":"Film","year":2026,"releases":{"disc":"2026-12-27"},"in_library":True,"monitored":False}])
         self.assertIn("setup_required",tag.upcoming(1,now))
 
+    def test_sabnzbd_activity_separates_free_space_from_warning_count(self):
+        q={"diskspace1":"4096.25","diskspace2":"8192.5","have_warnings":"2"}
+        with patch.object(tag,"managers",return_value={"sonarr":("u","k")}), \
+             patch.object(tag.mend,"look",return_value={"database_locked_errors":0}), \
+             patch.object(tag,"sabnzbd",return_value=("u","k")), \
+             patch.object(tag,"sabnzbd_get",side_effect=[{"queue":q},{}]):
+            sab=self.cli("activity")["sabnzbd"]
+        self.assertEqual(sab["incomplete_downloads_free_gib"],4096.25)
+        self.assertEqual(sab["completed_downloads_free_gib"],8192.5)
+        self.assertEqual(sab["warning_count"],2)
+        self.assertNotIn("free_gb",sab)
+        for q in ({},{"diskspace1":"nan","diskspace2":"-1","have_warnings":"unknown"}):
+            self.assertEqual(tag.mend.sabnzbd_metrics(q),{
+                "incomplete_downloads_free_gib":None,"completed_downloads_free_gib":None,"warning_count":None})
+        self.assertEqual(tag.mend.sabnzbd_metrics({"diskspace1":"0","diskspace2":0,"have_warnings":"0"}),{
+            "incomplete_downloads_free_gib":0.0,"completed_downloads_free_gib":0.0,"warning_count":0})
+
     def test_downloads(self):
         now=1797500000.0
         def get(name,path):
@@ -671,7 +688,7 @@ class Fixture(unittest.TestCase):
         def sab(mode,**query):
             if mode=="queue":
                 return {"queue":{"status":"Downloading","paused":False,"kbpersec":"20480.0","sizeleft":"1 GB","timeleft":"0:01:00","noofslots":1,
-                                 "diskspace1":"100.04","slots":[{"filename":"Manual","status":"Downloading","percentage":"10","timeleft":"0:01:00","cat":"*"}]}}
+                                 "diskspace1":"100.04","diskspace2":"2048.09","have_warnings":"3","slots":[{"filename":"Manual","status":"Downloading","percentage":"10","timeleft":"0:01:00","cat":"*"}]}}
             return {"history":{"day_size":"1 G","slots":[{"name":"Bad","status":"Failed","fail_message":"no","completed":now-60,"category":"tv"},
                                                          {"name":"Good","status":"Completed","completed":now-60},{"name":"Old","status":"Failed","completed":now-9e6}]}}
         with patch.object(tag,"managers",return_value={"sonarr":("u","k")}),patch.object(tag,"manager_get",side_effect=get), \
@@ -679,6 +696,10 @@ class Fixture(unittest.TestCase):
             report=tag.downloads(2,now)
         self.assertEqual(report["now"],[{"what":"Example S01E02","from":"sonarr","status":"downloading","percent":75,"time_left":"00:05:00","client":"SABnzbd","problem":None}])
         self.assertEqual((len(report["imported"]),report["failed"][0]["reason"],report["failed"][0]["release"]),(1,"Aborted","Example.S01E03"))
+        self.assertEqual(report["sabnzbd"]["incomplete_downloads_free_gib"],100.04)
+        self.assertEqual(report["sabnzbd"]["completed_downloads_free_gib"],2048.09)
+        self.assertEqual(report["sabnzbd"]["warning_count"],3)
+        self.assertNotIn("free_gb",report["sabnzbd"])
         self.assertEqual((report["sabnzbd"]["speed_mb_per_second"],report["sabnzbd"]["finished"],[x["name"] for x in report["sabnzbd"]["failed"]]),(20.0,1,["Bad"]))
         with patch.object(tag,"sabnzbd",return_value=("u","k")),self.assertRaises(ValueError):
             tag.sabnzbd_get("pause")
