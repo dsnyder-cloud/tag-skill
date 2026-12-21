@@ -1145,6 +1145,9 @@ def thumbs(folders,workers=4):
     started=time.time()
     progress=Progress("thumbs",{"folders":[str(p) for p in roots]},None,kind="-thumbs")
     report={"action":"thumbs","folders":[],"failed":[]}
+    config=saved()
+    announce=(config.get("auto") or {}).get("announce")
+    monitored={Path(path) for path in (config.get("thumb_folders") or [])}
     jobs=[]
     for root in roots:
         waiting,have,recent=thumb_videos(root)
@@ -1161,6 +1164,10 @@ def thumbs(folders,workers=4):
         for (root,video,row),made,problem in pool.map(one,jobs):
             if problem:
                 report["failed"].append([str(video),problem])
+            if made and announce and any(video.is_relative_to(path) for path in monitored):
+                label=" ".join(video.stem.split()) or video.name
+                if not care.alert(announce, "Added: " + label):
+                    report.setdefault("announcement_failed",[]).append(str(video))
             row["created"]+=bool(made)
             progress.data["current"]=str(video.parent)
             progress.title({"path":str(video.parent),"created":[thumb_name(video.name)] if made else [],"issues":[problem] if problem else []})
@@ -1823,7 +1830,7 @@ def main():
                            "alerts":"the listener runs the person's alert command when something goes wrong (an import fails, the share or the managers stay away)",
                            "daily_summary":"one alert a day saying what Tag did",
                            "after_run":"the person's command is started whenever a run that may have written files ends, so that whatever keeps its own list of the library looks again",
-                           "announce":"the person's command is run with one line (Added: Title) when the listener has finished a newly imported title, details and pictures included: for a message on a TV or a phone",
+                           "announce":"the person's command is run with one line (Added: Title) when the listener finishes an imported movie/show or Tag makes a thumbnail for a new video in a saved extra folder",
                            "assistant":"off, or the command the listener runs when Tag's inbox holds something new (a download to judge, a logo to make, a picture to look at): any assistant with a command line; it is started only then, at most once a day and three times for the same item",
                            "trailer_sign_in":"off, or a browser whose sign-in to the video site is used when a trailer download is refused or needs a sign-in; the person's own account, so only at their request",
                            "trailers_per_run":"when trailers are turned on in kinds: the most an ordinary run downloads (0 = no limit); ./run trailers fetches all",
