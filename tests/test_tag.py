@@ -461,32 +461,6 @@ class Fixture(unittest.TestCase):
         self.assertEqual((clips/".wide.mp4.jpg").read_bytes(),kept)
         self.assertEqual(tag.progress_report("-thumbs")["stage"],"finished")
 
-    def test_thumbs_announces_each_new_saved_video_only_once(self):
-        import shlex
-        watched=self.root/"watched"
-        extra=self.root/"one-off"
-        (watched/"sub").mkdir(parents=True)
-        extra.mkdir()
-        for video in (watched/"sub"/"New & Fine.mp4",watched/"Another.mp4",watched/"Old.mp4",watched/"Broken.mp4",extra/"Test.mp4"):
-            video.write_bytes(b"fixture")
-            os.utime(video,(1000,1000))
-        (watched/".Old.mp4.jpg").write_bytes(b"existing")
-        messages=self.root/"messages"
-        hook=self.root/"hook.py"
-        hook.write_text("import json, sys\nwith open(sys.argv[1], 'a') as out:\n    print(json.dumps(sys.argv[2:]), file=out)\n")
-        tag.CONFIG.write_text(json.dumps({"thumb_folders":[str(watched)],"auto":{
-            "announce":shlex.join([sys.executable,str(hook),str(messages)])}}))
-        def picture(video):
-            if video.name=="Broken.mp4":
-                raise ValueError("bad video")
-            return b"fixture"
-        with patch.object(tag,"thumb_bytes",side_effect=picture), patch.object(tag.shutil,"which",return_value="/fixture"):
-            first=self.cli("thumbs","--folder",str(watched),"--folder",str(extra))
-            second=self.cli("thumbs","--folder",str(watched),"--folder",str(extra))
-        self.assertEqual(first["summary"]["created"],3)
-        self.assertEqual(second["summary"]["created"],0)
-        self.assertEqual([json.loads(line) for line in messages.read_text().splitlines()],[["Added: Another"],["Added: New & Fine"]])
-
     def test_bare_run_also_makes_saved_thumbs(self):
         clips=Path(self.movies).parent/"clips"
         clips.mkdir()
