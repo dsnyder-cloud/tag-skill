@@ -1148,6 +1148,7 @@ def thumbs(folders,workers=4):
     config=saved()
     announce=(config.get("auto") or {}).get("announce")
     monitored={Path(path) for path in (config.get("thumb_folders") or [])}
+    next_announcement=None
     jobs=[]
     for root in roots:
         waiting,have,recent=thumb_videos(root)
@@ -1165,9 +1166,15 @@ def thumbs(folders,workers=4):
             if problem:
                 report["failed"].append([str(video),problem])
             if made and announce and any(video.is_relative_to(path) for path in monitored):
+                # Space a batch out so a receiver can display each notice without dropping a burst.
+                if next_announcement is not None:
+                    delay=next_announcement-time.monotonic()
+                    if delay>0:
+                        time.sleep(delay)
                 label=" ".join(video.stem.split()) or video.name
                 if not care.alert(announce, "Added: " + label):
                     report.setdefault("announcement_failed",[]).append(str(video))
+                next_announcement=time.monotonic()+1.1
             row["created"]+=bool(made)
             progress.data["current"]=str(video.parent)
             progress.title({"path":str(video.parent),"created":[thumb_name(video.name)] if made else [],"issues":[problem] if problem else []})

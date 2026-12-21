@@ -467,7 +467,7 @@ class Fixture(unittest.TestCase):
         extra=self.root/"one-off"
         (watched/"sub").mkdir(parents=True)
         extra.mkdir()
-        for video in (watched/"sub"/"New & Fine.mp4",watched/"Old.mp4",watched/"Broken.mp4",extra/"Test.mp4"):
+        for video in (watched/"sub"/"New & Fine.mp4",watched/"Another.mp4",watched/"Old.mp4",watched/"Broken.mp4",extra/"Test.mp4"):
             video.write_bytes(b"fixture")
             os.utime(video,(1000,1000))
         (watched/".Old.mp4.jpg").write_bytes(b"existing")
@@ -483,9 +483,9 @@ class Fixture(unittest.TestCase):
         with patch.object(tag,"thumb_bytes",side_effect=picture), patch.object(tag.shutil,"which",return_value="/fixture"):
             first=self.cli("thumbs","--folder",str(watched),"--folder",str(extra))
             second=self.cli("thumbs","--folder",str(watched),"--folder",str(extra))
-        self.assertEqual(first["summary"]["created"],2)
+        self.assertEqual(first["summary"]["created"],3)
         self.assertEqual(second["summary"]["created"],0)
-        self.assertEqual([json.loads(line) for line in messages.read_text().splitlines()],[["Added: New & Fine"]])
+        self.assertEqual([json.loads(line) for line in messages.read_text().splitlines()],[["Added: Another"],["Added: New & Fine"]])
 
     def test_bare_run_also_makes_saved_thumbs(self):
         clips=Path(self.movies).parent/"clips"
