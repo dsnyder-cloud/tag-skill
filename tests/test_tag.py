@@ -997,6 +997,10 @@ class Fixture(unittest.TestCase):
         started=[]
         self.assertTrue(tag.care.after_run("/bin/echo look",start=lambda argv,**how:started.append((argv,how["start_new_session"]))))
         self.assertEqual(started,[(["/bin/echo","look"],True)])                        # as given, nothing added, not waited for
+        told=[]
+        tag.care.after_run("/bin/echo look","/library/One Title",start=lambda argv,**how:told.append(how["env"].get("TAG_TARGET")))
+        tag.care.after_run("/bin/echo look",start=lambda argv,**how:told.append(how["env"].get("TAG_TARGET")))
+        self.assertEqual(told,["/library/One Title",None])                             # a run for one title says which; a run of everything doesn't
         self.assertFalse(tag.care.after_run("/no/such/command"))                       # a missing command never stops a run
         self.assertIsNone(tag.care.after_run(None))
         self.assertEqual(self.cli("auto","--after-run","off")["auto"]["after_run"],"off")

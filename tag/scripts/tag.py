@@ -1740,7 +1740,7 @@ def main():
     parser.add_argument("--upkeep",choices=("on","off"),help="With auto: a plain run and the listener (hourly) also keep Sonarr's and Radarr's Activity in order")
     parser.add_argument("--replace-problems",choices=("on","off"),help="With auto: an assistant may reject a wrong release or fetch a damaged video again without asking each time")
     parser.add_argument("--announce",help='With auto: a command that says a title was added once the listener has finished it (the text, such as "Added: Title", is its last argument), or "off"')
-    parser.add_argument("--after-run",help='With auto: a command started when a run that may have written files ends (nothing is added to it), or "off"')
+    parser.add_argument("--after-run",help='With auto: a command started when a run that may have written files ends (nothing is added to it; a run for one title puts its folder in the environment, TAG_TARGET), or "off"')
     parser.add_argument("--assistant",help='With auto: the command that starts an assistant on Tag\'s inbox when something waits there (the request is added as its last argument), or "off"')
     parser.add_argument("--settled",metavar="ID",help="With inbox: this item is dealt with; take it out")
     parser.add_argument("--leave",metavar="ID",help="With inbox: set this item aside for the person (give --why)")
@@ -2153,7 +2153,9 @@ if __name__=="__main__":
             # A thumbnail run that made nothing says so, and is often a frequent job: that one stays quiet.
             idle=result.get("action")=="photos" or (result.get("action")=="thumbs" and not (result.get("summary") or {}).get("created"))
             if not idle and (sys.argv[1:2] or [saved().get("default")])[0] not in ("audit","configure","doctor","settings","kept"):
-                care.after_run((saved().get("auto") or {}).get("after_run"))
+                # A run for one title says which (TAG_TARGET), so the command can ask for a look at that one folder.
+                aim=next((a.split("=",1)[1] if "=" in a else b for a,b in zip(sys.argv[1:],sys.argv[2:]+[None]) if a=="--target" or a.startswith("--target=")),None)
+                care.after_run((saved().get("auto") or {}).get("after_run"),aim)
             if upkeep:
                 result["activity"]=upkeep
             if not sys.argv[1:] and inbox.counts(STATE):

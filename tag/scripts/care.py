@@ -56,16 +56,21 @@ def alert(command, text):
         return False
 
 
-def after_run(command, start=subprocess.Popen):
+def after_run(command, target=None, start=subprocess.Popen):
     """Start the person's own command once a run that may have written files has ended, and don't wait for it: for
-    whatever keeps its own list of the library (a media player's catalog) and should look again now. True when started."""
+    whatever keeps its own list of the library (a media player's catalog) and should look again now. True when started.
+    A run for one title (--target) says which in the command's environment, TAG_TARGET: the title's folder, so the
+    command can have that one folder looked at instead of the whole library. A run of everything leaves it out."""
     if not command:
         return None
     try:
         argv = shlex.split(command)
         if argv and argv[0] in ("python3", "python"):
             argv[0] = sys.executable
-        start(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        about = {k: v for k, v in os.environ.items() if k != "TAG_TARGET"}
+        if target:
+            about["TAG_TARGET"] = str(target)
+        start(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=about)
         return True
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
