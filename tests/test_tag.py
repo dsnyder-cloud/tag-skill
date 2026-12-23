@@ -925,6 +925,44 @@ class Fixture(unittest.TestCase):
             app.adopt_edl=False
             self.assertIsNone(app.intro_work(video,time.time()))
 
+    def test_movie_critic_rating_add_only(self):
+        import engine
+        text = '<movie><title>Example</title><rating>8.2</rating><ratings><rating name="imdb" max="10" default="true"><value>8.2</value><votes>25</votes></rating></ratings><plot>Keep me</plot></movie>'
+        self.assertIn(engine.RT_RATING, engine.nfo_missing(text, "movie"))
+        result, added = engine.complete_nfo(text, "movie", {engine.RT_RATING: 97})
+        self.assertEqual(added, [engine.RT_RATING])
+        root = ET.fromstring(result)
+        self.assertEqual(root.findtext("rating"), "8.2")
+        self.assertEqual(root.findtext("plot"), "Keep me")
+        self.assertEqual(root.find("ratings/rating[@name='imdb']").get("default"), "true")
+        self.assertEqual(root.findtext("ratings/rating[@name='imdb']/votes"), "25")
+        critic = root.find("ratings/rating[@name='tomatometerallcritics']")
+        self.assertEqual((critic.get("max"), critic.findtext("value"), critic.get("default")), ("100", "97", None))
+        self.assertEqual(engine.complete_nfo(result, "movie", {engine.RT_RATING: 99}), (result, []))
+        self.assertEqual(engine.add_critic_rating(text, 0), (text, False))
+        self.assertEqual(engine.add_critic_rating(text, 101), (text, False))
+        self.assertEqual(engine.complete_nfo(text, "movie", {engine.RT_RATING: 97}, skip=[engine.RT_RATING]), (text, []))
+        plain = '<movie><title>Example</title><rating>8.2</rating></movie>'
+        new, ok = engine.add_critic_rating(plain, 100)
+        self.assertTrue(ok)
+        self.assertEqual(ET.fromstring(new).findtext("rating"), "8.2")
+        self.assertEqual(ET.fromstring(new).findtext("ratings/rating/value"), "100")
+
+    def test_new_movie_keeps_critic_when_prefer_imdb(self):
+        import engine
+        services = types.SimpleNamespace(imdb_ready=lambda: True, imdb_rating=lambda ident: [{"name": "imdb", "value": 8.2, "votes": 100}])
+        ratings = [{"name": "imdb", "value": 8.0}, {"name": "themoviedb", "value": 7.4}, {"name": engine.RT_RATING, "value": 97, "max": 100}]
+        details = {"uniqueid:imdb": "tt1234567", "rating": ratings, engine.RT_RATING: 97}
+        out = tag.Library.prefer_imdb(types.SimpleNamespace(services=services), details)
+        self.assertEqual([r["name"] for r in out["rating"]], ["imdb", "themoviedb", engine.RT_RATING])
+        self.assertEqual(out["rating"][0]["value"], 8.2)
+        text = '<movie><title>Example</title></movie>'
+        result, added = engine.complete_nfo(text, "movie", out)
+        root = ET.fromstring(result)
+        self.assertEqual(root.findtext("rating"), "8.2")
+        self.assertEqual(len(root.findall("ratings/rating[@name='tomatometerallcritics']")), 1)
+        self.assertEqual(root.findtext("ratings/rating[@name='tomatometerallcritics']/value"), "97")
+
     def test_show_country_is_added(self):
         """A show's details get the country it was made in: only added, and a country that is there is left as it is."""
         import engine

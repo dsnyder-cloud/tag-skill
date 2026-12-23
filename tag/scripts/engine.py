@@ -273,17 +273,19 @@ def update_nfo(text, tag, fields):
     return before + inner + (after if after.strip() else "\n")
 
 
+RT_RATING = "tomatometerallcritics"
+
 # 1.10.0: what Tag adds to an NFO that lacks it. Only ever added: a value that is already there is never changed.
 NFO_COMPLETE = {
     "movie": ["originaltitle", "year", "premiered", "tagline", "plot", "runtime", "mpaa", "genre[]", "studio[]", "country[]", "director[]",
-              "credits[]", "uniqueid:tmdb", "uniqueid:imdb", "rating", "actor", "set", "status", "trailer"],
+              "credits[]", "uniqueid:tmdb", "uniqueid:imdb", "rating", RT_RATING, "actor", "set", "status", "trailer"],
     "tvshow": ["originaltitle", "year", "premiered", "plot", "mpaa", "status", "genre[]", "studio[]", "country[]", "uniqueid:tvdb", "uniqueid:tmdb",
                "uniqueid:imdb", "rating", "actor", "enddate", "trailer"],
     "episodedetails": ["aired", "plot", "runtime", "director[]", "credits[]", "uniqueid:tmdb", "rating", "actor"],
 }
 # Many titles never have these, so on their own they are no reason to keep asking TMDB.
 # A trailer isn't among them (1.12.0): a new title's often appears later, so Tag keeps looking.
-NFO_OPTIONAL = {"set", "tagline", "enddate", "originaltitle", "country[]"}
+NFO_OPTIONAL = {"set", "tagline", "enddate", "originaltitle", "country[]", RT_RATING}
 # TMDB's own English names for the country codes it gives as a show's origin, used only when it lists no production country.
 COUNTRY_NAMES = {"US": "United States of America", "GB": "United Kingdom", "CA": "Canada", "AU": "Australia", "NZ": "New Zealand", "IE": "Ireland",
                  "FR": "France", "DE": "Germany", "ES": "Spain", "IT": "Italy", "JP": "Japan", "KR": "South Korea", "CN": "China", "IN": "India",
@@ -291,7 +293,7 @@ COUNTRY_NAMES = {"US": "United States of America", "GB": "United Kingdom", "CA":
                  "MX": "Mexico", "BR": "Brazil", "PL": "Poland", "IL": "Israel", "ZA": "South Africa", "AT": "Austria", "CH": "Switzerland"}
 # Names Tag began to add in a later version. A file checked before that is looked at once more for them, even when they are
 # optional and its next check isn't due; after that they are like any other (the file's record then lists them under "sought").
-NFO_NEWER = {"tvshow": {"country[]"}}
+NFO_NEWER = {"tvshow": {"country[]"}, "movie": {RT_RATING}}
 MIN_VOTES = 5  # a TMDB score from fewer votes says too little
 
 
@@ -326,6 +328,8 @@ def nfo_missing(text, tag):
             there = bool(fields[name])
         elif name == "rating":
             there = nfo_has_rating(element)
+        elif name == RT_RATING:
+            there = any((r.get("name") or "").lower() == RT_RATING for r in element.findall("ratings/rating"))
         elif name == "actor":
             there = any((a.findtext("name") or "").strip() for a in element.findall("actor"))
         elif name == "set":
@@ -355,10 +359,56 @@ def nfo_contents(text, tag):
     return result
 
 
+def critic_score(value):
+    """Radarr's 0 means no known score; accept only numeric, valid percentages."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return int(round(value)) if 0 < value <= 100 and round(value) > 0 else None
+
+
+def add_critic_rating(text, score):
+    """Add only the named Tomatometer score to a single movie NFO; preserve all other metadata."""
+    score = critic_score(score)
+    if score is None or RT_RATING not in (nfo_missing(text, "movie") or []):
+        return text, False
+    before, wrapper, after = nfo_document(text, "movie")
+    movie = wrapper.find("movie")
+    group = movie.find("ratings")
+    new_group = group is None
+    if new_group:
+        group = ET.SubElement(movie, "ratings")
+    entry = ET.SubElement(group, "rating", {"name": RT_RATING, "max": "100"})
+    ET.SubElement(entry, "value").text = str(score)
+    ET.indent(movie, "  ")
+    result = before + (wrapper.text or "") + "".join(ET.tostring(child, encoding="unicode") for child in wrapper) + (after if after.strip() else "\n")
+    # Strip only the new entry from the result and compare every previous XML field.
+    b, w, a = nfo_document(result, "movie")
+    m = w.find("movie")
+    g = m.find("ratings")
+    recorded = next(r for r in g.findall("rating") if r.get("name") == RT_RATING)
+    g.remove(recorded)
+    if new_group:
+        m.remove(g)
+    restored = b + (w.text or "") + "".join(ET.tostring(child, encoding="unicode") for child in w) + a
+    if nfo_contents(restored, "movie") != nfo_contents(text, "movie") or RT_RATING in (nfo_missing(result, "movie") or []):
+        raise TagError("The critic rating could not be added without changing other NFO fields.", 409)
+    return result, True
+
+
 def complete_nfo(text, tag, details, skip=()):
     """(new text, names added): details' values for whatever the NFO lacks. Nothing that is there is changed, and that
     is checked on the result before it is returned."""
     missing = [name for name in nfo_missing(text, tag) or [] if name not in skip and details.get(name) not in (None, "", [])]
+    critic = details.get(RT_RATING) if RT_RATING in missing else None
+    missing = [name for name in missing if name != RT_RATING]
+    def finished(result, added):
+        if critic is not None:
+            result, ok = add_critic_rating(result, critic)
+            if ok:
+                added.append(RT_RATING)
+        return result, added
     result, added = text, []
     for name in missing:
         if name in NFO_FIELDS[tag]:
@@ -405,13 +455,13 @@ def complete_nfo(text, tag, details, skip=()):
             add(element, name, details[name])
         added.append(name)
     if not added:
-        return text, []
+        return finished(text, [])
     ET.indent(element, "  ")
     result = before + (wrapper.text or "") + "".join(ET.tostring(child, encoding="unicode") for child in wrapper) + (after if after.strip() else "\n")
     remaining = iter(nfo_contents(result, tag))
     if not all(item in remaining for item in nfo_contents(text, tag)) or set(added) & set(nfo_missing(result, tag)):
         raise TagError("The NFO could not be completed without changing it.", 409)
-    return result, added
+    return finished(result, added)
 
 
 def replace_tmdb_rating(text, tag, imdb):
@@ -3650,7 +3700,9 @@ class App:
                 "genre[]": names(data.get("genres")), "studio[]": names(data.get("production_companies"))[:3], "country[]": names(data.get("production_countries")),
                 "director[]": crew_names(crew, lambda c: c.get("job") == "Director"), "credits[]": crew_names(crew, lambda c: c.get("department") == "Writing", 6),
                 "uniqueid:tmdb": str(data.get("id") or ""), "uniqueid:imdb": data.get("imdb_id") or "",
-                "rating": manager_rating(managed.get("ratings")) or tmdb_rating(data), "actor": tmdb_people(cast, 30),
+                "rating": manager_rating(managed.get("ratings")) or tmdb_rating(data),
+                RT_RATING: critic_score(((managed.get("ratings") or {}).get("rottenTomatoes") or {}).get("value")),
+                "actor": tmdb_people(cast, 30),
                 "set": {"name": collection["name"], "id": collection.get("id")} if collection.get("name") else None,
                 "status": data.get("status"), "trailer": self.services.trailer("movie", tmdb_id, data) if trailer else ""}
 

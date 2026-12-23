@@ -500,7 +500,9 @@ class Library(e.App):
     def prefer_imdb(self, details):
         imdb = details.get("uniqueid:imdb")
         if imdb and self.services.imdb_ready():
-            details["rating"] = self.services.imdb_rating(imdb) or details.get("rating")
+            fresh = self.services.imdb_rating(imdb)
+            if fresh:
+                details["rating"] = list(fresh) + [r for r in (details.get("rating") or []) if r.get("name") != "imdb"]
         return details
 
     def movie_details(self,*a,**kw):
