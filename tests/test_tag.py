@@ -467,6 +467,44 @@ class Fixture(unittest.TestCase):
         self.assertEqual((clips/".wide.mp4.jpg").read_bytes(),kept)
         self.assertEqual(tag.progress_report("-thumbs")["stage"],"finished")
 
+    def test_thumb_catalog_update_even_with_existing_artwork(self):
+        first=self.root/"clips"
+        second=self.root/"downloads"
+        first.mkdir()
+        second.mkdir()
+        tag.CONFIG.write_text(json.dumps({"auto":{"after_run":"/bin/echo refresh"}}))
+        def add(root,name,old=True,art=True):
+            video=root/name
+            video.write_bytes(b"fixture")
+            if old:
+                os.utime(video,(1,1))
+            if art:
+                (root/tag.thumb_name(name)).write_bytes(b"picture")
+            return video
+        add(first,"first.mp4")
+        with patch.object(tag.care,"after_run",return_value=True) as hook:
+            out=tag.thumbs([str(first),str(second)])
+            self.assertEqual(out["summary"]["new_videos"],1)
+            hook.assert_called_once_with("/bin/echo refresh",str(first))
+            hook.reset_mock()
+            self.assertEqual(tag.thumbs([str(first),str(second)])["summary"]["new_videos"],0)
+            hook.assert_not_called()
+            fresh=add(second,"new.mp4",old=False)
+            self.assertEqual(tag.thumbs([str(first),str(second)])["summary"]["new_videos"],0)
+            hook.assert_not_called()
+            os.utime(fresh,(1,1))
+            out=tag.thumbs([str(first),str(second)])
+            self.assertEqual(out["summary"]["created"],0)
+            self.assertEqual(out["summary"]["new_videos"],1)
+            hook.assert_called_once_with("/bin/echo refresh",str(second))
+            hook.reset_mock()
+            add(first,"broken.mp4",art=False)
+            with patch.object(tag,"thumb_bytes",side_effect=ValueError("fixture failure")):
+                out=tag.thumbs([str(first),str(second)])
+            self.assertEqual(out["summary"]["issues"],1)
+            self.assertEqual(out["summary"]["new_videos"],1)
+            hook.assert_called_once_with("/bin/echo refresh",str(first))
+
     def test_bare_run_also_makes_saved_thumbs(self):
         clips=Path(self.movies).parent/"clips"
         clips.mkdir()

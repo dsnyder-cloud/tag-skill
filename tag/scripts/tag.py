@@ -1038,9 +1038,11 @@ def thumb_folders(values):
     return out
 
 
-def thumb_videos(root):
-    """(video path, folder) for each video with no thumbnail yet. Hidden, recycle and system folders are skipped."""
+def thumb_videos(root,known=()):
+    """Missing thumbnails and settled video paths, independently of whether artwork exists."""
     waiting,have,recent=[],0,0
+    settled=set()
+    complete=True
     stack=[Path(root)]
     now=time.time()
     while stack:
@@ -1048,6 +1050,7 @@ def thumb_videos(root):
         try:
             entries=list(os.scandir(folder))
         except OSError:
+            complete=False
             continue
         names={x.name for x in entries}
         for x in sorted(entries,key=lambda x:x.name.lower()):
@@ -1056,13 +1059,28 @@ def thumb_videos(root):
             if x.is_dir(follow_symlinks=False):
                 stack.append(Path(x.path))
             elif x.is_file(follow_symlinks=False) and Path(x.name).suffix.lower() in e.VIDEO_EXTENSIONS-{".iso"}:
-                if thumb_name(x.name) in names:
+                rel=str(Path(x.path).relative_to(root))
+                has_picture=thumb_name(x.name) in names
+                if has_picture and rel in known:
+                    # Previously settled, and no work needed: avoid a network stat.
                     have+=1
-                elif now-x.stat().st_mtime<120:
-                    recent+=1  # may still be copying
-                else:
-                    waiting.append(Path(x.path))
-    return waiting,have,recent
+                    settled.add(rel)
+                    continue
+                try:
+                    info=x.stat(follow_symlinks=False)
+                except OSError:
+                    complete=False
+                    continue
+                if has_picture:
+                    have+=1
+                is_ready=info.st_size>0 and now-info.st_mtime>=120
+                if is_ready:
+                    settled.add(rel)
+                    if not has_picture:
+                        waiting.append(Path(x.path))
+                elif not has_picture:
+                    recent+=1
+    return waiting,have,recent,settled,complete
 
 
 def thumb_frame(video,at):
@@ -1149,9 +1167,20 @@ def thumbs(folders,workers=4):
     progress=Progress("thumbs",{"folders":[str(p) for p in roots]},None,kind="-thumbs")
     report={"action":"thumbs","folders":[],"failed":[]}
     jobs=[]
+    inventory=STATE/"thumb-inventory.json"
+    try:
+        prior=json.loads(inventory.read_text())
+        if not isinstance(prior,dict):
+            prior={}
+    except (OSError,ValueError):
+        prior={}
+    snapshots={}
     for root in roots:
-        waiting,have,recent=thumb_videos(root)
-        report["folders"].append({"path":str(root),"videos":len(waiting)+have+recent,"already":have,"too_new":recent,"created":0})
+        known=set(prior.get(str(root),[]))
+        waiting,have,recent,settled,complete=thumb_videos(root,known)
+        added=settled-known
+        snapshots[str(root)]=(known,settled,complete)
+        report["folders"].append({"path":str(root),"videos":len(waiting)+have+recent,"already":have,"too_new":recent,"created":0,"new_videos":len(added)})
         jobs+=[(root,video,report["folders"][-1]) for video in waiting]
     progress.write(force=True,stage="working",total=len(jobs))
     def one(job):
@@ -1167,9 +1196,26 @@ def thumbs(folders,workers=4):
             row["created"]+=bool(made)
             progress.data["current"]=str(video.parent)
             progress.title({"path":str(video.parent),"created":[thumb_name(video.name)] if made else [],"issues":[problem] if problem else []})
+    # Catalog updates must cover newly discovered videos even if they arrived
+    # with a thumbnail or thumbnail creation failed. No duplicate full-library
+    # rescan, and no alerts for unchanged folders. A partial scan never forgets
+    # previously seen paths. A failed launch retries the new paths next time.
+    command=(saved().get("auto") or {}).get("after_run")
+    for row in report["folders"]:
+        path=row["path"]
+        known,settled,complete=snapshots[path]
+        refresh=row["new_videos"] or row["created"]
+        launched=care.after_run(command,path) if refresh else None
+        row["catalog_update_started"]=launched
+        if launched is False:
+            continue
+        prior[path]=sorted(settled if complete else known|settled)
+    temporary=inventory.with_suffix(".new")
+    temporary.write_text(json.dumps(prior,ensure_ascii=False))
+    temporary.replace(inventory)
     progress.write(force=True,stage="finished",current=None)
     report["summary"]={"videos":sum(r["videos"] for r in report["folders"]),"created":sum(r["created"] for r in report["folders"]),
-                       "already":sum(r["already"] for r in report["folders"]),"issues":len(report["failed"]),
+                       "already":sum(r["already"] for r in report["folders"]),"new_videos":sum(r["new_videos"] for r in report["folders"]),"issues":len(report["failed"]),
                        "seconds":round(time.time()-started,1)}
     return report
 
@@ -2153,8 +2199,9 @@ if __name__=="__main__":
                 (STATE/"activity.json").write_text(json.dumps({"checked":time.strftime("%Y-%m-%d %H:%M:%S"),**upkeep},ensure_ascii=False))
             result=main()
             # Whatever keeps its own list of the library is told to look again: after every run but one that only reads.
-            # A thumbnail run that made nothing says so, and is often a frequent job: that one stays quiet.
-            idle=result.get("action")=="photos" or (result.get("action")=="thumbs" and not (result.get("summary") or {}).get("created"))
+            # A thumbnail run handles its own per-folder catalog updates, including
+            # new videos that already have a thumbnail. Photos stay quiet.
+            idle=result.get("action") in ("photos","thumbs")
             if not idle and (sys.argv[1:2] or [saved().get("default")])[0] not in ("audit","configure","doctor","settings","kept"):
                 # A run for one title says which (TAG_TARGET), so the command can ask for a look at that one folder.
                 aim=next((a.split("=",1)[1] if "=" in a else b for a,b in zip(sys.argv[1:],sys.argv[2:]+[None]) if a=="--target" or a.startswith("--target=")),None)
