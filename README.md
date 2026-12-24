@@ -1,14 +1,20 @@
 # Tag skill
 
 A skill for AI assistants that looks after a movie and TV library on your Mac or network drive
-when you ask in plain words. It has several parts, and **you use only the ones you want**.
+when you ask in plain words. It also indexes photo folders, makes thumbnails in other video
+folders and can help keep download managers and a media player's catalog up to date.
+It has several parts, and **you use only the ones you want**.
+
+[See the Tag website](https://dsnyder.cloud/tag).
 
 | Part | What it does | Needs |
 |---|---|---|
 | **Fill in what's missing** | Details (`.nfo`), posters, backgrounds, banners, season posters, episode pictures and clear logos for every movie, show and episode | Three free keys |
 | **Intro and credit markers** | `.edl` files for TV episodes, found by listening to the episodes and reading the title and credit frames on your Mac. The slowest part, so it always goes last and never holds anything else up | Nothing extra |
 | **Trailers** (off until you ask) | Each movie's and show's trailer saved beside it as `trailer.mp4` | A small extra download of tools |
-| **Thumbnails for other videos** | A small hidden 16:9 picture beside each video in folders of home videos or clips | Nothing extra |
+| **Thumbnails for other videos** | Hidden 960 × 540 JPEGs beside videos in extra folders, including subfolders | Nothing extra |
+| **Photo indexing** | A local catalog and hidden, upright, aspect-preserving JPEG thumbnails beside supported photos | Nothing extra |
+| **Catalog refresh and alerts** | Optional commands to refresh a player's catalog, announce a newly imported movie or updated show, or report problems | Your own commands |
 | **Housekeeping** | A health check of the folders, tidying files left behind when a video is replaced, and removing a whole kind of file | Nothing extra |
 | **Sonarr, Radarr and SABnzbd** | Answers about your library, what's on, what's downloading and what's new; adding a title; running Tag by itself when something is imported; keeping the apps' Activity in order when downloads get stuck | Those apps and their keys |
 
@@ -21,7 +27,8 @@ alone. Some examples:
   depends on it.
 - Want details and backgrounds but no posters or banners? Say "don't fill posters or banners"
   once. Each kind of file has its own switch.
-- Only want thumbnails for a folder of clips? That works by itself, with no keys at all.
+- Only want thumbnails for a folder of clips, photos or a mix of the two? The video-thumbnail
+  and photo-indexing actions work independently, with no keys at all.
 
 The first time you use it, the assistant asks which parts you want and sets up only those.
 
@@ -42,11 +49,14 @@ a title without one, so Tag then saves a plain background that says "No fanart a
 its top right corner ([example](docs/no-fanart-example.jpg)), tells you which titles got one,
 and swaps in a real picture if one appears later. Your own picture is never replaced.
 
-When Tag adds files it only adds what is missing. It never replaces a file you already have and
-never changes or uploads your videos. Anything that deletes or changes something (removing a
-kind of file, tidying, adding a title to Sonarr or Radarr) is listed first and done only after
-you say yes. Nothing runs in the background unless you turn on the optional listener. The files
-use the names Kodi, Jellyfin, Emby and Plex (with local assets) understand.
+Ordinary fills add missing files and keep your own artwork. Optional metadata top-ups add missing
+fields without replacing existing ratings; Tag can improve its own marker files and replace the
+placeholder backgrounds it made. It never uploads your videos. Manual removal, tidying and
+adding/searching titles in Sonarr or Radarr are previewed first and require confirmation.
+Optional automatic upkeep can make safe repairs, and you can separately authorize replacing
+wrong or damaged downloads (which deletes a video and searches again). Nothing runs by itself
+unless you enable the listener or arrange your own schedule. The sidecar files follow naming
+conventions understood by media players such as Kodi, Jellyfin, Emby and Plex (with local assets).
 
 This is the assistant-driven sibling of [Tag](https://github.com/dsnyder-cloud/tag), the
 self-hosted app with a web page. You don't need the app to use the skill.
@@ -60,7 +70,8 @@ self-hosted app with a web page. You don't need the app to use the skill.
   - **Codex** (OpenAI's coding assistant)
 - About 1 GB of free space for the skill's own tools.
 - **Free keys** from the three services Tag gets its information from (step 4 below). Only
-  needed if you want details and artwork filled in.
+  needed if you want details and artwork filled in. You do not need them for local photo
+  indexing, video thumbnails or local housekeeping.
 - A library with **one folder per movie** and, for shows, **one folder per show** with
   `Season 1`, `Season 2`… folders inside and episode files named like `S01E02` or `1x02`.
 
@@ -80,8 +91,8 @@ self-hosted app with a web page. You don't need the app to use the skill.
    If your Mac asks to install the "command line developer tools", click **Install**, wait
    for it to finish, then run the installer again.
 
-4. **Add your keys.** Get your own API key from each of these (all free for personal use; check
-   each site's terms):
+4. **Add your keys** if you want metadata and artwork. Get your own API key from each of these
+   (all free for personal use; check each site's terms):
    - [The Movie Database](https://www.themoviedb.org/settings/api) (movies)
    - [TheTVDB](https://thetvdb.com/api-information) (TV shows and episodes)
    - [fanart.tv](https://fanart.tv/get-an-api-key/) (clear logos and extra artwork)
@@ -95,7 +106,8 @@ self-hosted app with a web page. You don't need the app to use the skill.
    a few questions and saves your answers: which parts you want, where your movies and TV shows are, what a plain
    "run tag" should do, which kinds of file you want (everything is on unless you say
    otherwise), whether you have other video folders that should get thumbnails, and whether
-   you use Sonarr or Radarr. It also checks that the tools and your three keys are found.
+   you use Sonarr or Radarr. It also checks that the tools and relevant keys are found.
+   The independent photo action is set up by asking Tag to index your photo folders.
    Say "go through the tag settings again" whenever you want to change them.
 
 ## Use it
@@ -103,9 +115,13 @@ self-hosted app with a web page. You don't need the app to use the skill.
 Ask in plain words and give the full location of your folders (drag a folder into the chat or
 Terminal to paste its location):
 
-- "Run a tag audit on /Volumes/Media/Movies and /Volumes/Media/TV Shows." A check only:
+- "Run a tag audit on /Volumes/MyMedia/Movies and /Volumes/MyMedia/TV Shows." A check only:
   it reports what is missing and changes nothing. Start here.
 - "Run tag fill on those folders." Adds missing details, artwork and logos.
+- "Top up the details of the titles I already have." Enriches existing NFOs, for example with
+  additional cast, ratings, trailer links and country information. If Radarr has a Rotten
+  Tomatoes critic score, it is stored separately as a Tomatometer rating out of 100, without
+  replacing IMDb, TMDB or an existing critic score.
 - "Run tag markers on my TV folder." Adds intro and credit markers. This reads every episode,
   so a large library takes hours the first time.
 - "Run tag complete." Fill and markers together: details and artwork for everything first,
@@ -114,7 +130,9 @@ Terminal to paste its location):
 - "Download the trailers too." Turns trailers on (see above). "Download every missing trailer
   now" fetches them all without waiting for the next runs.
 - "Save those folders and make complete my default." After that, just "run tag" does it.
-- "Make thumbnails for the videos in /Volumes/Media/Home Videos, and remember that folder."
+- "Make thumbnails for the videos in /Volumes/MyMedia/Home Videos, and remember that folder."
+- "Index my photo folders and make thumbnails for my media player." Creates a local photo
+  catalog with small JPEGs beside the originals, preserving the photos' own shape.
 - "How is tag doing?" Works while a long run is going, without interrupting it.
 - "Stop tag." Whatever is running finishes the title (for markers, the season) it is on, then
   stops cleanly. A run you start afterwards is not affected.
@@ -143,6 +161,8 @@ Terminal to paste its location):
 - "Don't do marker work between 6 pm and midnight." Quiet hours; imports are still handled.
 - "Tell me when something goes wrong." Tag runs a command of yours (an email script, a
   notifier) when an import fails or the share or Sonarr/Radarr stay away. Optional daily summary.
+- "Have my media player refresh when Tag finds new videos." With a configured catalog command,
+  Tag can request a targeted refresh instead of making a player wait for its next scan.
 - "Undo what tag did this morning." Files a run made are moved to the kept copies.
 - "Clear kept copies older than 30 days."
 - "Tidy up my library." When a video is replaced by a better copy, its old details, picture
@@ -156,8 +176,48 @@ Good to know:
 - **Missing logos.** When no service has a logo for a title, Tag lists it. An assistant that can
   make images can create one from the poster and install it; otherwise the list tells you which
   ones are outstanding.
-- **Don't scan a folder that is still downloading.** Files less than a minute old are left for
-  the next run.
+- **Don't scan a folder that is still downloading.** Movie and TV files that are still being
+  copied are left for the next run; extra video and photo scans defer files changed in the last
+  two minutes.
+
+## Other video folders and photo indexing
+
+These are independent of the movie/TV library and of each other. Choose folders outside the
+movie and TV libraries; the same folder can hold a mix of videos and photos, and you can run
+both actions on it. Empty folders and unrelated file types have nothing to do.
+
+```sh
+./run thumbs --folder "/absolute/Clips" --folder "/absolute/Downloads" --save
+./run thumbs                    # rescan the saved video folders
+./run photos --folder "/absolute/Photos" --folder "/absolute/Downloads" --save
+./run photos                    # rescan the saved photo folders
+./run progress
+```
+
+Each `--save` replaces that action's complete saved folder list. Without `--save`, explicit
+folders apply only to that run. Both scan subfolders (including ordinary names such as
+`@creator`), skipping hidden, linked, recycle and named NAS system folders such as `@eaDir`.
+
+- **Video thumbnails:** `video.mp4` gets a hidden `.video.mp4.jpg` beside it, a 960 × 540
+  JPEG under 500 KB. Tag picks a frame about a tenth of the way in and tries later frames
+  when the first is nearly black. Wider videos are cropped to 16:9; narrow and vertical
+  videos are placed over a blurred version of the frame. A thumbnail you already have,
+  including a downloaded source thumbnail, is left alone. If you configure an after-run
+  catalog hook, newly discovered settled video files count even if their thumbnail is already
+  present or could not be made, and the hook runs once for each affected root.
+- **Photo thumbnails and index:** `IMG_1234.heic` gets `.IMG_1234.heic.jpg`, an upright JPEG
+  on the photo's own aspect ratio at most 960 pixels on its longer edge. EXIF orientation is
+  applied and original metadata is not copied into the thumbnail. Tag supports JPEG, PNG, GIF
+  (first frame), TIFF, WebP, BMP, and supported HEIF/HEIC, AVIF and DNG files; on macOS it uses
+  the system decoder when Pillow cannot open a photo. A private SQLite catalog lives in
+  `.state/photos.sqlite3` and stores paths relative to each root. This is local indexing,
+  not photo upload or a cloud photo service. Original photos and existing thumbnails are not
+  modified; decode errors are reported.
+
+A plain configured `./run` includes saved video-thumbnail folders between details/artwork and
+markers (named library actions do not). Photo scans always run separately as `./run photos`.
+There is no built-in timer just for photo or extra-video scans: if automatic monitoring is
+wanted, use your own OS scheduler. `./run progress` shows their separate progress.
 
 ## Sonarr, Radarr and SABnzbd (optional)
 
@@ -194,8 +254,10 @@ questions ask about both.
 
 The report also says when the apps are struggling (their own warnings, a database that
 couldn't be written to, a log level that is too chatty, a download program that doesn't pause
-while unpacking), and the assistant can explain what to change. Tag doesn't change the apps'
-settings itself.
+while unpacking), and the assistant can explain what to change. With SABnzbd connected, it
+also reports speed, queue, history, errors and separate free-space values for the incomplete
+and completed download locations. Warning counts are separate; the two locations may share a
+disk, so do not add their free-space figures together. Tag doesn't change general app settings.
 
 It also makes Tag better at its main job:
 
@@ -221,6 +283,31 @@ those in Tag's inbox, and whichever assistant you use next deals with them when 
 itself when something lands in the inbox: tell the assistant "have tag start you when its inbox
 has something". It's one setting, the command to run, so changing assistants later means changing
 that one line. Nothing is started while the inbox is empty, and it's off until you ask.
+Only one assistant runs at a time; the helper stops after two hours, and any one item can
+launch it at most once a day and three times in all. Unresolved items can be set aside for you
+with a reason, without repeatedly launching the assistant. Review the command and give it
+only the access it needs: it runs with your account and the permissions you configure.
+
+### Optional refresh, announcement and alert hooks
+
+The listener can call your own local commands; all are off until explicitly configured.
+They are distinct so a busy library needn't generate a stream of messages.
+
+| Setting (on `./run auto`) | When it runs |
+|---|---|
+| `--after-run 'command'` | When a run that may have written library files ends, including a completed import. The command is started without waiting for it. Targeted title runs set `TAG_TARGET` to the title folder. Standalone extra-video scans pass each affected root through the same variable, once per changed root, including newly detected videos that already have thumbnails. Unchanged extra-video scans and photo scans stay quiet. A full library run leaves `TAG_TARGET` unset; audits do not request a refresh. |
+| `--announce 'command'` | After the listener finishes a new movie or updated show with no problem or file still arriving. It passes one message as the last argument, such as `Added: Film Title` or `Show updated: Series Title`. Repeated announcements for the same title are limited during a six-hour window, not sent for each episode. Full scans and extra-video scans don't send announcements. |
+| `--notify 'command'` | Alerts when the listener can't complete an import, the share stays away, a manager repeatedly fails to answer, or the regular full run fails. The message is the last argument; repeated alerts are limited. |
+| `--daily-summary on` | One summary of imports and problems a day through your alert command. |
+| `--assistant 'command'` | Launches your chosen command-line assistant when a new inbox item needs judgment. |
+
+For example, supply the absolute command for a local script that understands your player's
+catalog-refresh API (Tag does not provide one for a particular player). Have that script use
+`TAG_TARGET` to request the specific title or video root, with an appropriate fallback when
+the variable is unset. Whether a receiving catalog can prioritize the targeted refresh is
+up to that player. Turn command hooks off with `off`; use `./run auto` to see their status.
+The commands run with your own permissions: review them before configuring them, use only
+programs you trust, and keep credentials out of the commands and chat.
 
 An import is handled right away even when a full run is in progress: Tag does the new title
 beside the full run, which carries on. Skip markers take the longest, so the listener makes them
@@ -230,7 +317,8 @@ markers stand back until it is done.
 
 Tag reads from these apps. The exceptions are adding a title or starting a search, and the
 upkeep described above; both happen only when you ask and confirm, or after you turned upkeep
-on. It never changes their settings and never pauses a download.
+on. It only corrects its own listener webhook, never reconfigures or restarts the apps, and
+never pauses a download.
 
 Tell your assistant "connect tag to Sonarr and Radarr" and it walks you through it: the
 addresses, an API key from each (saved in the `keys` folder as `sonarr_api_key`,
@@ -266,22 +354,24 @@ your folders.
   kind of file (add `--confirm` to delete them), `./run activity` compares Sonarr's and Radarr's
   Activity with the library, `./run trailers` fetches every missing trailer once
   `./run kinds --on trailer` has turned them on, and
-  the actions are `audit`, `fill`,
-  `logos`, `markers`, `complete`, `enrich` and `thumbs`:
+  the library actions are `audit`, `fill`, `logos`, `markers`, `complete`, and `enrich`;
+  standalone extra-media actions are `thumbs` and `photos`:
 
       ./run audit --movies "/absolute/Movies" --tv "/absolute/TV Shows"
       ./run configure --default complete --movies "/absolute/Movies" --tv "/absolute/TV Shows"
       ./run
       ./run thumbs --folder "/absolute/Other Videos" --save
+      ./run photos --folder "/absolute/Photos" --save
 
-  Folders given on the command line are used for that run only. `--target "/absolute/title
+  See `./run --help` for all commands. Folders given on the command line are used for that run only. `--target "/absolute/title
   folder"` limits a run to one title, `--full` opens every folder again, and `--fast` (with
   `markers` or `complete`) listens to shorter stretches of each episode.
 - Output is JSON. An exit status of 1 means there were issues to read, not that nothing was done.
-- One run at a time works on details and artwork. Marker work and `./run trailers` each have a
-  lane of their own, so they never keep another run out: a full run moves to the markers lane
-  when it gets that far, marker work pauses while any other run is going, and `./run progress`
-  shows the three side by side.
+- One general run at a time works on details and artwork, with a priority lane for individual
+  imports. Marker work and `./run trailers` each have a lane of their own, so they never keep
+  another run out: a full run moves to the markers lane when it gets that far, marker work
+  pauses while any other run is going, and `./run progress` shows separate activity. Extra-video
+  and photo scans also have independent locks.
 - Saved choices, scan history, sound fingerprints and backups live in `.state`; tools in
   `.runtime`; keys in `keys`. None of them are in Git. Keys can also come from the files named
   by `TMDB_API_KEY_FILE`, `TVDB_API_KEY_FILE` and `FANART_API_KEY_FILE`, or a folder named by
@@ -294,8 +384,6 @@ your folders.
   few before relying on them. Existing marker files from other tools are kept. An episode in
   which nothing was found is asked about again at the timing services a week later, and is
   listened to and looked at again only when its video or a neighbouring episode changes.
-- Thumbnails: `video.mp4` gets `.video.mp4.jpg` beside it, 960 × 540 and under 500 KB, from a
-  frame about a tenth of the way in.
 - Linux: use Python 3.12 with Pillow, NumPy 2 and PyAV 17 (or micromamba with
   `environment.yml`), ffmpeg, Chromaprint's `fpcalc` and Tesseract with English data on your
   PATH, then use `run` directly and point your assistant at `tag/SKILL.md`.
@@ -314,15 +402,3 @@ Intro times that Tag can't find by listening come from TheIntroDB (theintrodb.or
 (introdb.app); Tag sends them only a show's TheTVDB or IMDb id and the season and episode
 numbers. This product uses the TMDB API but is not endorsed or certified by TMDB. Metadata and
 artwork are also provided by TheTVDB (please consider supporting them) and fanart.tv.
-
-### Photo folders
-
-```sh
-./run photos --folder "/path/to/photos" --folder "/path/to/more photos" --save
-./run photos     # rescan the saved folders
-./run progress
-```
-
-`--save` replaces the saved photo folder list. Tag keeps its photo catalog local;
-hidden JPEG thumbnails sit beside originals so a media app on the same share
-can read them. This command does not modify original photos or video settings.
