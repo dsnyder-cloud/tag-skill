@@ -48,8 +48,8 @@ class Fixture(unittest.TestCase):
         second=self.root/"camera"
         first.mkdir()
         second.mkdir()
-        nested=first/"nested"
-        nested.mkdir()
+        nested=first/"@creator"/"nested"
+        nested.mkdir(parents=True)
         path=nested/"portrait.JPG"
         exif=Image.Exif()
         exif[274]=6
@@ -62,6 +62,10 @@ class Fixture(unittest.TestCase):
         (first/"outside").symlink_to(second,target_is_directory=True)
         (first/".ignored").mkdir()
         (first/".ignored"/"copy.jpg").write_bytes(original)
+        for name in ("@eaDir", "@Recycle", "#recycle"):
+            (first/name).mkdir()
+            (first/name/"skip.jpg").write_bytes(original)
+            os.utime(first/name/"skip.jpg",(1,1))
         fresh=first/"fresh.jpg"
         fresh.write_bytes(original)
         result=self.cli("photos","--folder",str(first),"--folder",str(second),"--save")
@@ -82,7 +86,7 @@ class Fixture(unittest.TestCase):
         self.cli("photos")
         with sqlite3.connect(result["catalog"]) as db:
             self.assertEqual(db.execute("SELECT path, thumbnail, status FROM photos ORDER BY path").fetchall(),
-                             [("fresh.jpg",None,"deferred"),("nested/portrait.JPG","nested/.portrait.JPG.jpg","ready")])
+                             [("@creator/nested/portrait.JPG","@creator/nested/.portrait.JPG.jpg","ready"),("fresh.jpg",None,"deferred")])
         self.assertTrue((second/".other.png.jpg").exists())  # never remove a sidecar
 
     def test_photos_never_overwrite_unusable_sidecar_or_follow_links(self):
@@ -421,7 +425,9 @@ class Fixture(unittest.TestCase):
         if not all(tag.shutil.which(t) for t in ("ffmpeg","ffprobe")):
             self.skipTest("ffmpeg not installed")
         clips=Path(self.movies).parent/"clips"
-        (clips/"sub").mkdir(parents=True)
+        (clips/"@creator"/"sub").mkdir(parents=True)
+        (clips/"@eaDir").mkdir()
+        (clips/"@Recycle").mkdir()
         (clips/".hidden").mkdir()
         (clips/"#recycle").mkdir()
         def video(path,size):
@@ -430,7 +436,7 @@ class Fixture(unittest.TestCase):
                             "-filter_complex","[0][1]concat=n=2","-g","10","-pix_fmt","yuv420p",str(path)],check=True)
             os.utime(path,(1000,1000))
         video(clips/"wide.mp4","640x360")
-        video(clips/"sub"/"tall.mp4","360x640")
+        video(clips/"@creator"/"sub"/"tall.mp4","360x640")
         # a vertical clip stored in a wide frame with non-square pixels
         subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=540x360:d=10:r=10","-vf","setsar=3/8","-g","10","-pix_fmt","yuv420p",
                         str(clips/"squeezed.mp4")],check=True)
@@ -438,7 +444,7 @@ class Fixture(unittest.TestCase):
         frame=tag.thumb_frame(clips/"squeezed.mp4",1)
         self.assertLess(abs(frame.width/frame.height-9/16),0.02,frame.size)
         (clips/"squeezed.mp4").unlink()
-        for skipped in (clips/".hidden"/"a.mp4",clips/"#recycle"/"b.mp4",clips/"._wide.mp4"):
+        for skipped in (clips/".hidden"/"a.mp4",clips/"#recycle"/"b.mp4",clips/"@eaDir"/"c.mp4",clips/"@Recycle"/"d.mp4",clips/"._wide.mp4"):
             skipped.write_bytes(b"x")
             os.utime(skipped,(1000,1000))
         (clips/"new.mp4").write_bytes(b"still copying")
@@ -448,7 +454,7 @@ class Fixture(unittest.TestCase):
         self.assertEqual(report["summary"]["created"],2,report)
         self.assertEqual([Path(x[0]).name for x in report["failed"]],["broken.mp4"],report)
         self.assertEqual(report["folders"][0]["too_new"],1,report)
-        for picture in (clips/".wide.mp4.jpg",clips/"sub"/".tall.mp4.jpg"):
+        for picture in (clips/".wide.mp4.jpg",clips/"@creator"/"sub"/".tall.mp4.jpg"):
             with Image.open(picture) as im:
                 self.assertEqual((im.size,im.format),((960,540),"JPEG"))
                 self.assertGreater(sum(im.convert("L").resize((16,9)).tobytes())/144,24)  # not the black opening
@@ -553,9 +559,17 @@ class Fixture(unittest.TestCase):
         clips.mkdir()
         for name in ("a.mp4",".a.mp4.jpg",".b.mp4.jpg",".notes.jpg","cover.jpg"):
             (clips/name).write_bytes(b"x")
+        for folder in (clips/"@creator",clips/"@eaDir"):
+            folder.mkdir()
+            (folder/"nested.mp4").write_bytes(b"x")
+            (folder/".nested.mp4.jpg").write_bytes(b"x")
+        preview=tag.remove({},["video-thumb"],folders=[str(clips)])
+        self.assertEqual(preview["found"],2)
         report=tag.remove({},["video-thumb"],folders=[str(clips)],confirm=True)
-        self.assertEqual(report["removed"],1,report)
-        self.assertEqual(sorted(p.name for p in clips.iterdir()),[".b.mp4.jpg",".notes.jpg","a.mp4","cover.jpg"])
+        self.assertEqual(report["removed"],2,report)
+        self.assertEqual(sorted(p.name for p in clips.iterdir() if p.is_file()),[".b.mp4.jpg",".notes.jpg","a.mp4","cover.jpg"])
+        self.assertFalse((clips/"@creator"/".nested.mp4.jpg").exists())
+        self.assertTrue((clips/"@eaDir"/".nested.mp4.jpg").exists())
 
     def test_listener_queues_runs_and_catches_up(self):
         import listen

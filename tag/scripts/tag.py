@@ -27,6 +27,7 @@ import listen
 import mend
 import more
 import photos
+from media_paths import skip_extra_media
 import trailers
 import visual
 
@@ -1050,7 +1051,7 @@ def thumb_videos(root):
             continue
         names={x.name for x in entries}
         for x in sorted(entries,key=lambda x:x.name.lower()):
-            if x.name.startswith((".","#","@")):
+            if skip_extra_media(x.name):
                 continue
             if x.is_dir(follow_symlinks=False):
                 stack.append(Path(x.path))
@@ -1324,7 +1325,7 @@ def remove(roots,kinds,folders=(),target=None,confirm=False,keep=True):
                 names={x.name for x in entries}
                 for x in entries:
                     if x.is_dir(follow_symlinks=False):
-                        if not hidden(x.name):
+                        if not skip_extra_media(x.name):
                             stack.append(Path(x.path))
                     elif x.name.startswith(".") and x.name.endswith(".jpg") and x.name[1:-4] in names \
                             and Path(x.name[1:-4]).suffix.lower() in e.VIDEO_EXTENSIONS and x.is_file(follow_symlinks=False):

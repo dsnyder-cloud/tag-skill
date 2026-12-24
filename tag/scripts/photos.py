@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from PIL import Image, ImageOps
+from media_paths import skip_extra_media
 
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".tif", ".tiff",
               ".webp", ".bmp", ".dng", ".avif"}
@@ -101,7 +102,7 @@ def scan(roots, state, scratch, publish, sidecar_name, progress, workers):
                 jobs = []
                 rows = []
                 for name, entry in entries.items():
-                    if name.startswith((".", "#", "@")):
+                    if skip_extra_media(name):
                         continue
                     path = Path(entry.path)
                     try:
