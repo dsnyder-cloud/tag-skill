@@ -491,8 +491,9 @@ def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None
         if not everything and made and not arriving and not issues and settings().get("announce") and time.time() - told.get(folder, 0) > ANNOUNCE_GAP:
             told[folder] = time.time()
             # The title is whole now (details and pictures): the person's own command says so, on a TV or wherever it sends it.
-            episodes = sorted({m.group(0).upper() for row in rows for name in row.get("created") or [] for m in [re.search(r"[Ss]\d{1,3}[Ee]\d{1,3}", str(name))] if m})
-            care.alert(settings()["announce"], "Added: " + re.sub(r"\s*[\[{(](tmdb|tvdb|imdb)[^\])}]*[\])}]", "", Path(folder).name).strip() + (" " + ", ".join(episodes[:3]) if episodes else ""))
+            title = re.sub(r"\s*[\[{(](tmdb|tvdb|imdb)[^\])}]*[\])}]", "", Path(folder).name).strip()
+            prefix = "Show updated: " if any(row.get("type") == "tv" for row in rows) else "Added: "
+            care.alert(settings()["announce"], prefix + title)
         return "done", "%d files made" % made + ("; %d episode(s) %s" % (arriving, STILL) if arriving else "") + ("; " + issues[0][:100] if issues else "")
     return run
 

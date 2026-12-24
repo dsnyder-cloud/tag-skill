@@ -2050,7 +2050,7 @@ class Inbox(unittest.TestCase):
     def test_an_import_handled_by_the_listener_feeds_the_inbox(self):
         import listen
         launcher=self.root/"run"
-        launcher.write_text("#!/bin/sh\ncat <<'END'\n"+json.dumps({"titles":[{"path":str(self.title),"created":["movie.nfo"],"issues":[],"logo":"needs artwork","references":[]}]})+"\nEND\n")
+        launcher.write_text("#!/bin/sh\ncat <<'END'\n"+json.dumps({"titles":[{"path":str(self.title),"type":"movie","created":["movie.nfo"],"issues":[],"logo":"needs artwork","references":[]}]})+"\nEND\n")
         launcher.chmod(0o755)
         self.assertEqual(listen.run_tag(launcher,state=tag.STATE)(str(self.title)),("done","1 files made"))
         self.assertEqual([(row["kind"],row["about"]) for row in self.cli("inbox")["waiting"]],[("logo",str(self.title))])
@@ -2066,11 +2066,12 @@ class Inbox(unittest.TestCase):
         self.assertEqual(said.read_text(),"Added: "+self.title.name+"\n")
         launcher.write_text("#!/bin/sh\ncat <<'END'\n"+json.dumps({"titles":[{"path":str(self.title),"created":[],"issues":[]}]})+"\nEND\n")
         listen.run_tag(launcher,settings=how,state=tag.STATE)(str(self.title))
-        launcher.write_text("#!/bin/sh\ncat <<'END'\n"+json.dumps({"titles":[{"path":str(self.title),"created":["Show - S02E03 - Name.nfo"],"issues":[]}]})+"\nEND\n")
-        run(str(self.title))   # the same title again, soon after: its next episode is not announced
-        self.assertEqual(len(said.read_text().splitlines()),1)
-        listen.run_tag(launcher,settings=how,state=tag.STATE)(str(self.title))
-        self.assertEqual(said.read_text().splitlines()[1:],["Added: "+self.title.name+" S02E03"])
+        show=self.season.parent
+        launcher.write_text("#!/bin/sh\ncat <<'END'\n"+json.dumps({"titles":[{"path":str(show),"type":"tv","created":["Show - S02E03 - Name.nfo","Show - S02E04 - Name.nfo"],"issues":[]}]})+"\nEND\n")
+        run(str(show))
+        self.assertEqual(said.read_text().splitlines()[1:],["Show updated: "+show.name])
+        run(str(show))   # the same title again, soon after: its next episode is not announced
+        self.assertEqual(len(said.read_text().splitlines()),2)
 
     def test_progress_and_settings_show_it(self):
         import inbox
