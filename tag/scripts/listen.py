@@ -409,7 +409,7 @@ class Listener:
         for item_id,about,why,at in inbox.pending_notifications(self.state):
             # Only a fixed configured transport; inbox data is message text, never a command.
             key="deferred %s %.6f"%(item_id,at)
-            self.alert(key,"something needs you\n%s\n%s"%(about,why))
+            self.alert(key,"something needs you\nThe assistant set aside an inbox item. Open Tag inbox to review the reason.")
             if key in self.data.get("alerts",{}):
                 inbox.notified(self.state,item_id,at)
 
