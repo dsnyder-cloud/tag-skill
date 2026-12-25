@@ -471,6 +471,30 @@ class Fixture(unittest.TestCase):
             worker.look_after();now[0]+=listen.RETRY+1
         self.assertEqual(len(sent),2)
 
+    def test_restricted_inbox_leave_defers_notification_to_listener(self):
+        import listen,inbox
+        now=[time.time()]
+        folder=str(self.title)
+        inbox.rows(tag.STATE,[{"path":folder,"logo":"needs artwork","created":[]}])
+        item_id=inbox.key("logo",folder)
+        tag.CONFIG.write_text(json.dumps({"auto":{"notify":"example transport"}}))
+        with patch.dict(os.environ,{"TAG_INBOX_DEFER_NOTIFY":"1"}),patch.object(tag.care,"alert") as direct:
+            result=self.cli("inbox","--leave",item_id,"--why","Review needed")
+            self.assertEqual(len(result["for_the_person"]),1)
+            direct.assert_not_called()
+        pending=inbox.pending_notifications(tag.STATE)
+        self.assertEqual(len(pending),1)
+        sent=[]
+        worker=listen.Listener(tag.STATE,lambda:self.roots,lambda folder:("done",""),lambda since:[],
+            clock=lambda:now[0],settings=lambda:{"notify":"existing command"},notify=lambda text:sent.append(text) or True,
+            shares=lambda:{})
+        worker.notify_deferred()
+        self.assertEqual(len(sent),1)
+        self.assertIn("Review needed",sent[0])
+        self.assertEqual(inbox.pending_notifications(tag.STATE),[])
+        worker.notify_deferred()
+        self.assertEqual(len(sent),1)
+
     def test_service_request_tries_again(self):
         import engine,urllib.error
         calls=[]

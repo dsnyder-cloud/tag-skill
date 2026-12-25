@@ -80,7 +80,8 @@ class Listener:
     def __init__(self, state, roots, run, imports, clock=time.time, settings=lambda: {}, notify=lambda text: None,
                  heal=lambda: [], shares=shares, reconnect=reconnect, later=None, upkeep=lambda: None, busy=lambda: False, taken=lambda: False,
                  helper=None):
-        self.helper, self.asked = helper, 0   # helper: starts the person's assistant on the inbox; asked: when the inbox was last looked at
+        self.helper, self.asked = helper, 0
+        self.deferred_checked = 0   # helper: starts the person's assistant on the inbox; asked: when the inbox was last looked at
         self.state = Path(state)
         self.taken = taken   # another run is making markers already: the listener's own wait
         self.upkeep, self.busy = upkeep, busy   # busy: another Tag run is working; markers stand back until it is done
@@ -325,6 +326,9 @@ class Listener:
             result = self.later.poll()
             if result:
                 self.marked(*result)
+        if now - self.deferred_checked >= 60:
+            self.deferred_checked=now
+            self.notify_deferred()
         self.offer(now)
         busy = bool((self.marking or any(key.startswith(MARKERS) for key in self.data["queue"])) and self.busy())
         with self.lock:
@@ -397,6 +401,17 @@ class Listener:
         if outcome != "done" and folder not in self.data["queue"]:
             self.alert("import " + folder, "could not handle an import\n%s\n%s" % (folder, detail or "no reason given"))
         return folder, outcome
+
+    def notify_deferred(self):
+        """Deliver a restricted assistant's deferred inbox notice from the trusted listener."""
+        if not self.settings().get("notify"):
+            return
+        for item_id,about,why,at in inbox.pending_notifications(self.state):
+            # Only a fixed configured transport; inbox data is message text, never a command.
+            key="deferred %s %.6f"%(item_id,at)
+            self.alert(key,"something needs you\n%s\n%s"%(about,why))
+            if key in self.data.get("alerts",{}):
+                inbox.notified(self.state,item_id,at)
 
     def offer(self, now):
         """When the inbox holds something new and the person named an assistant, start it. It works beside everything else."""

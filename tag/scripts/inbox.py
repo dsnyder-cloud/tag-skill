@@ -123,14 +123,32 @@ def remove(state, item_id=None, download=None):
     return gone
 
 
-def leave(state, item_id, why, now=None):
+def leave(state, item_id, why, now=None, notify_pending=False):
     lock, data = _open(state)
     item = data["items"].get(item_id)
     if item:
         item["left"] = {"why": str(why)[:400], "at": time.time() if now is None else now}
+        if notify_pending:item["left"]["notify_pending"]=True
     _close(state, lock, data, bool(item))
     return item
 
+
+def pending_notifications(state):
+    """Read requests deferred by a restricted assistant; no commands are executed here."""
+    lock,data=_open(state)
+    out=[(key,item["about"],item["left"]["why"],item["left"]["at"])
+         for key,item in data["items"].items() if (item.get("left") or {}).get("notify_pending")]
+    _close(state,lock,data,False)
+    return out
+
+
+def notified(state,item_id,at):
+    lock,data=_open(state)
+    item=data["items"].get(item_id,{})
+    left=item.get("left") or {}
+    changed=left.get("at")==at and left.get("notify_pending")
+    if changed:left.pop("notify_pending",None)
+    _close(state,lock,data,bool(changed))
 
 def _how(item, may_replace):
     about, detail = item["about"], item["detail"]
