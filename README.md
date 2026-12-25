@@ -257,14 +257,17 @@ recorded it, the app blocked the import because the release was named a little d
 the download failed in a way the app won't clean up. Ask "check Sonarr and Radarr" (or "why
 is nothing importing?") and Tag compares each app's Activity with what is really there.
 
-It repairs three things, none of which can lose anything: it clears downloads that are already
+It makes safe, non-destructive repairs: it clears downloads that are already
 in your library, clears failed downloads the app will never handle, and imports a blocked
 download when the release's own name is the title the app expects (a name that only leaves
 the subtitle off counts, as long as the year agrees). Everything else it shows you. A download that turns out to be a different film can be thrown away and searched for
 again, and so can a library video that is damaged; both wait for your yes.
 
 Say "keep Sonarr and Radarr in order by yourself" and Tag does the safe repairs on every run
-and, with the listener, every hour, and sends you one message when a download needs a look.
+and, with the listener, every hour. Tag verifies already-present episode files before requesting a
+targeted Sonarr series rescan, checks unresolved imports every five minutes, and sends one grouped
+alert only after repeated unsuccessful checks. No rejection or redownload is triggered by a missing
+database record; transient preview failures are retried automatically.
 You can also give a standing yes for replacing wrong or damaged downloads. The first-run
 questions ask about both.
 
@@ -457,3 +460,4 @@ Intro times that Tag can't find by listening come from TheIntroDB (theintrodb.or
 (introdb.app); Tag sends them only a show's TheTVDB or IMDb id and the season and episode
 numbers. This product uses the TMDB API but is not endorsed or certified by TMDB. Metadata and
 artwork are also provided by TheTVDB (please consider supporting them) and fanart.tv.
+

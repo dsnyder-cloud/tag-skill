@@ -1953,10 +1953,12 @@ def main():
             if not (args.why or "").strip():
                 parser.error("--leave needs --why \"the reason\"")
             defer_notify=os.environ.get("TAG_INBOX_DEFER_NOTIFY")=="1"
-            item=inbox.leave(STATE,args.leave,args.why.strip(),notify_pending=defer_notify)
+            item=inbox.leave(STATE,args.leave,args.why.strip(),notify_pending=defer_notify,
+                             suppress_download=bool(auto.get("upkeep")))
             if not item:
                 parser.error("No inbox item has that id")
-            if not defer_notify:care.alert(auto.get("notify"),"Tag: something needs you\n%s\n%s"%(item["about"],item["left"]["why"]))
+            if not defer_notify and not (item["kind"] == "download" and auto.get("upkeep")):
+                care.alert(auto.get("notify"),"Tag: something needs you\n%s\n%s"%(item["about"],item["left"]["why"]))
         elif args.settled and not inbox.remove(STATE,args.settled):
             parser.error("No inbox item has that id")
         return inbox.listing(STATE,bool(auto.get("replace_problems")))

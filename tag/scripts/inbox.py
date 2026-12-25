@@ -123,12 +123,13 @@ def remove(state, item_id=None, download=None):
     return gone
 
 
-def leave(state, item_id, why, now=None, notify_pending=False):
+def leave(state, item_id, why, now=None, notify_pending=False, suppress_download=False):
     lock, data = _open(state)
     item = data["items"].get(item_id)
     if item:
         item["left"] = {"why": str(why)[:400], "at": time.time() if now is None else now}
-        if notify_pending:item["left"]["notify_pending"]=True
+        if notify_pending and not (suppress_download and item["kind"] == "download"):
+            item["left"]["notify_pending"]=True
     _close(state, lock, data, bool(item))
     return item
 

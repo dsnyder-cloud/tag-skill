@@ -1795,6 +1795,79 @@ class Upkeep(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.cli("activity","--import","NOPE")
 
+    def test_sonarr_missing_database_record_requests_only_targeted_rescan(self):
+        import mend
+        tag.save_config({"roots":self.roots})
+        f=self.season/"Example - S01E01.mkv"
+        with f.open("wb") as h:
+            h.truncate(2*1024*1024)
+        os.utime(f,(1,1))
+        row={"id":21,"downloadId":"download-A","title":"Example.S01E01.1080p","seriesId":5,"episodeId":41,
+             "status":"completed","trackedDownloadState":"importBlocked","trackedDownloadStatus":"warning",
+             "statusMessages":[{"messages":["Failed to import episode"]}]}
+        owner={"id":5,"title":"Example","path":"/remote/TV/Example"}
+        ep={"id":41,"seriesId":5,"hasFile":False,"seasonNumber":1,"episodeNumber":1}
+        commands=[];sent=[]
+        def call(t,name,path,method="GET",body=None):
+            if method!="GET":
+                sent.append((method,path,body)); return {"id":77}
+            if path=="/system/status":return {}
+            if path=="/health":return []
+            if path=="/config/host":return {"logLevel":"info"}
+            if path.startswith("/log"):return {"records":[]}
+            if path.startswith("/queue"):return {"records":[row]}
+            if path.startswith("/manualimport"):return []
+            if path=="/series/5":return owner
+            if path=="/episode/41":return ep
+            if path=="/command":return commands
+            raise AssertionError(path)
+        with patch.object(mend,"call",side_effect=call),patch.object(tag,"managers",return_value={"sonarr":("http://test","key")}),patch.object(tag,"sabnzbd",return_value=None):
+            preview=self.cli("activity")["sonarr"]
+            self.assertEqual(len(preview["rescan_pending"]),1)
+            self.assertEqual(preview["needs_attention"],[])
+            self.assertEqual(sent,[])
+            applied=self.cli("activity","--confirm")["sonarr"]
+            self.assertEqual(applied["rescan_started"],{"series_id":5,"command_id":77})
+            self.assertEqual(sent,[("POST","/command",{"name":"RescanSeries","seriesId":5})])
+            commands.append({"name":"RescanSeries","status":"started","body":{"seriesId":5}})
+            self.cli("activity","--confirm")
+            self.assertEqual(len(sent),1)
+            ep["hasFile"]=True
+            self.cli("activity","--confirm")
+            self.assertTrue(any(m=="DELETE" and "blocklist=false" in p for m,p,b in sent))
+            self.assertTrue(f.exists())
+            # Incorrect or missing file cannot trigger a rescan.
+            ep["hasFile"]=False
+            f.unlink()
+            self.assertEqual(self.cli("activity")["sonarr"]["rescan_pending"],[])
+            self.assertEqual(len(self.cli("activity")["sonarr"]["needs_attention"]),1)
+
+    def test_download_preview_error_waits_for_retry(self):
+        import mend,urllib.error
+        row=self.row(11,"A","Example.2000",1)
+        mend,sent=self.apps([row],movies={1:{"id":1,"title":"Example","year":2000,"hasFile":False}})
+        original=mend.call
+        def call(t,name,path,method="GET",body=None):
+            if path.startswith("/manualimport"):
+                raise urllib.error.HTTPError("http://test",502,"busy",None,None)
+            return original(t,name,path,method,body)
+        with patch.object(mend,"call",side_effect=call):
+            part=self.cli("activity","--confirm")["radarr"]
+        self.assertEqual(len(part["retry_pending"]),1)
+        self.assertEqual(part["needs_attention"],[])
+        self.assertEqual(sent,[])
+
+    def test_download_deferral_is_owned_by_scheduled_upkeep(self):
+        import inbox
+        tag.save_config({"auto":{"upkeep":True,"notify":"example transport"}})
+        inbox.downloads(tag.STATE,{"sonarr":{"needs_attention":[{"id":"A","release":"Example"}]}})
+        item=inbox.key("download","A")
+        with patch.dict(os.environ,{"TAG_INBOX_DEFER_NOTIFY":"1"}),patch.object(tag.care,"alert") as direct:
+            result=self.cli("inbox","--leave",item,"--why","Sonarr preview HTTP 502")
+            self.assertEqual(len(result["for_the_person"]),1)
+            direct.assert_not_called()
+        self.assertEqual(inbox.pending_notifications(tag.STATE),[])
+
     def test_upkeep_setting_and_listener(self):
         tag.save_config({"roots":self.roots,"default":"audit","managers":{"radarr":"http://x"}})
         self.assertIn("app_upkeep",self.cli("setup")["still_to_ask"])
@@ -1805,11 +1878,19 @@ class Upkeep(unittest.TestCase):
         import listen
         told=[]
         report={"repairs":2,"radarr":{"needs_attention":[{"release":"Prevenge.2017"}]}}
+        now=[time.time()]
         listener=listen.Listener(self.root/"state",lambda:self.roots,lambda folder:None,lambda since:[],settings=lambda:{"upkeep":True,"notify":"x"},
-                                 notify=lambda text:told.append(text) or True,shares=lambda:{},upkeep=lambda:report)
+                                 notify=lambda text:told.append(text) or True,shares=lambda:{},upkeep=lambda:report,clock=lambda:now[0])
         listener.data["hello"]="x"
         listener.care(); listener.care()
-        self.assertEqual(len([x for x in told if "need a look" in x]),1)       # one alert for one set of problems
+        self.assertEqual(len([x for x in told if "need a look" in x]),0)
+        for _ in range(2):
+            now[0]+=listen.RETRY+1
+            listener.care()
+        self.assertEqual(len([x for x in told if "need a look" in x]),1)       # one alert after three spaced checks
+        now[0]+=listen.RETRY+1
+        listener.care()
+        self.assertEqual(len([x for x in told if "need a look" in x]),1)
         self.assertTrue(any("upkeep: 2 repair" in line for line in listener.data["log"]))
 
 class StandInFanart(unittest.TestCase):

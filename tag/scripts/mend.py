@@ -7,7 +7,9 @@ import collections
 import datetime
 import json
 import math
+from pathlib import Path, PurePosixPath
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -115,8 +117,72 @@ def messages(rows):
     return " ".join(m for r in rows for s in r.get("statusMessages") or () for m in [s.get("title") or "", *(s.get("messages") or ())]).strip()
 
 
+def disk_reconciliation(t, item, rows, cache):
+    """A completed Sonarr download may be moved into the library but not registered.
+    Only a unique, settled, exact episode filename under the configured series root
+    is enough to request a rescan. No file is modified or marked imported here.
+    """
+    if not item or not item.get("id") or not rows or not all(r.get("episodeId") for r in rows):
+        return False
+    series = item["id"]
+    if series not in cache:
+        try:
+            root = (t.saved().get("roots") or {}).get("tv")
+            if not root:
+                return False
+            t.check_roots({"tv": root})
+            base = Path(root)
+            folder = PurePosixPath(str(item.get("path") or "").replace("\\", "/").rstrip("/")).name
+            if not folder or folder.startswith(".") or folder in (".", ".."):
+                return False
+            path = base / folder
+            if not path.is_dir() or path.is_symlink() or path.resolve() != path:
+                return False
+            found = collections.Counter()
+            for f in path.rglob("*"):
+                if f.suffix.lower() not in (".mkv", ".mp4", ".avi", ".m4v", ".mov", ".ts", ".webm"):
+                    continue
+                if f.is_symlink() or f.resolve() != f or not f.is_file() or "sample" in f.stem.lower() or "trailer" in f.stem.lower():
+                    continue
+                st = f.stat()
+                if st.st_size < 1024 * 1024 or time.time() - st.st_mtime < 120:
+                    continue
+                # Do not interpret resolutions, partial copies or ambiguous ranges.
+                matches = re.findall(r"(?i)(?<![A-Za-z0-9])S(\d{1,3})[ ._-]?E(\d{1,4})(?!\d|E\d)", f.stem)
+                if not matches:
+                    matches = re.findall(r"(?i)(?<![A-Za-z0-9])(\d{1,2})x(\d{2,3})(?!\d|x\d)", f.stem)
+                if len(matches) == 1:
+                    found[tuple(map(int, matches[0]))] += 1
+            cache[series] = found
+        except (OSError, ValueError):
+            return False
+    found = cache[series]
+    for row in rows:
+        ep = call(t, "sonarr", "/episode/%d" % row["episodeId"])
+        if ep.get("seriesId") != series or ep.get("seasonNumber") is None or ep.get("episodeNumber") is None:
+            return False
+        if not ep.get("hasFile") and found[(ep["seasonNumber"], ep["episodeNumber"])] != 1:
+            return False
+    return True
+
+
+def schedule_rescan(t, candidates, fix):
+    """One targeted series rescan at a time, never a library-wide rescan."""
+    if not candidates or not fix:
+        return None
+    commands = call(t, "sonarr", "/command") or []
+    if any(c.get("name") == "RescanSeries" and c.get("status") in ("queued", "started") for c in commands):
+        return None
+    series = next(iter(candidates))
+    if any(c.get("name") == "RefreshSeries" and c.get("status") in ("queued", "started")
+           and series in ((c.get("body") or {}).get("seriesIds") or []) for c in commands):
+        return None
+    command = call(t, "sonarr", "/command", "POST", {"name": "RescanSeries", "seriesId": series})
+    return {"series_id": series, "command_id": (command or {}).get("id")}
+
+
 def look(t, name, fix):
-    out = {"left_over": [], "dead": [], "blocked_sure": [], "needs_attention": []}
+    out = {"left_over": [], "dead": [], "blocked_sure": [], "needs_attention": [], "rescan_pending": [], "retry_pending": []}
     status = call(t, name, "/system/status")
     out["version"], out["up_since"] = status.get("version"), status.get("startTime")
     out["health"] = [str(h.get("message"))[:200] for h in call(t, name, "/health") or ()]
@@ -145,18 +211,36 @@ def look(t, name, fix):
     out["in_activity"] = len(rows)
     out["states"] = dict(collections.Counter("%s/%s" % (r.get("status"), r.get("trackedDownloadState")) for r in rows))
     remove = []
+    disk_cache, rescans = {}, {}
     for download, group in grouped.items():
         first, said = group[0], messages(group)
         state, title = first.get("trackedDownloadState"), first.get("title")
         if first.get("status") == "completed" and state != "importing":
-            have = in_library(t, name, group)
-            files, real, sure = offered(t, name, download) if first.get("downloadId") else ([], [], False)
+            try:
+                have = in_library(t, name, group)
+                files, real, sure = offered(t, name, download) if first.get("downloadId") else ([], [], False)
+            except (OSError, ValueError) as err:
+                # A slow manager is not a bad release. Recheck automatically.
+                out["retry_pending"].append({"id": download, "release": title, "why": type(err).__name__})
+                continue
             if have and not files:   # imported, but the record of it was never written
                 out["left_over"].append(title)
                 remove += [r["id"] for r in group]
             elif state == "importBlocked" or first.get("trackedDownloadStatus") == "warning":
                 item = owner(t, name, first)
                 named = bool(item) and state == "importBlocked" and name_matches(name, str(title), item)
+                # Use confirmed filesystem evidence rather than forcing import or redownload
+                # when the download was already moved but DB bookkeeping failed.
+                if name == "sonarr" and not have and not files and item and name_matches(name, str(title), item):
+                    try:
+                        on_disk = disk_reconciliation(t, item, group, disk_cache)
+                    except (OSError, ValueError):
+                        out["retry_pending"].append({"id": download, "release": title, "why": "disk reconciliation unavailable"})
+                        continue
+                    if on_disk:
+                        rescans[item["id"]] = item.get("title")
+                        out["rescan_pending"].append({"id": download, "release": title, "series_id": item["id"], "episodes": len(group)})
+                        continue
                 if named and sure:
                     if fix:
                         call(t, name, "/command", "POST", {"name": "ManualImport", "importMode": "auto", "files": [import_item(name, f, download) for f in real]})
@@ -170,6 +254,10 @@ def look(t, name, fix):
             remove += [r["id"] for r in group]
         elif first.get("trackedDownloadStatus") in ("warning", "error") and first.get("status") not in WAITING:
             out["needs_attention"].append({"id": download, "release": title, "state": "%s/%s" % (first.get("status"), state), "why": said[:300]})
+    if name == "sonarr" and rescans:
+        result = schedule_rescan(t, rescans, fix)
+        if result:
+            out["rescan_started"] = result
     if fix and remove:
         take_out(t, name, remove)
         call(t, name, "/command", "POST", {"name": "RefreshMonitoredDownloads"})
@@ -310,7 +398,7 @@ def activity(t, confirm=False, import_id=None, reject_id=None, redownload=None):
     repaired = sum(len(report[n].get(k) or ()) for n in connected for k in ("left_over", "dead", "blocked_sure"))
     report["repairs"] = repaired
     report["needs_attention"] = any(report[n].get("needs_attention") or report[n].get("health") or report[n].get("problem")
-                                    or report[n].get("database_locked_lately") for n in connected) or "problem" in (report.get("sabnzbd") or {})
+                                    or report[n].get("database_locked_lately") or report[n].get("rescan_pending") or report[n].get("retry_pending") for n in connected) or "problem" in (report.get("sabnzbd") or {})
     if advice:
         report["advice"] = advice
     report["note"] = ("left_over (already in the library), dead (the app will never handle them) and blocked_sure (import blocked, but the release name is the title) "

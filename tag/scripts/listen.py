@@ -1,6 +1,7 @@
 """Tag's optional listener. Sonarr and Radarr tell it (Connect > Webhook) that a file was imported;
 it then runs Tag on that one title. It only runs while `./run listen` is running."""
 import fcntl
+import hashlib
 import hmac
 import http.server
 import json
@@ -215,15 +216,47 @@ class Listener:
                 description = ("%d health warning(s)%s; see Tag activity" %
                                (len(issues), ", recent database lock errors" if db else "")) if issues or db else None
                 self.health_check(name+"-health",name.capitalize()+" health",description)
-        left = ["%s: %s" % (name, row.get("release")) for name in ("sonarr", "radarr") for row in (report.get(name) or {}).get("needs_attention") or ()]
-        inbox.downloads(self.state, report, self.clock())   # what is left to judge waits in the inbox for an assistant or the person
+        inbox.downloads(self.state, report, self.clock())   # only genuine judgement cases, never an ongoing native retry
+        now = self.clock()
         with self.lock:
+            pending = self.data.setdefault("download_review", {})
+            for name in ("sonarr", "radarr"):
+                part = report.get(name)
+                if not isinstance(part, dict) or part.get("problem"):
+                    continue                 # failed check cannot establish that a case was settled
+                current = {}
+                for kind in ("needs_attention", "rescan_pending", "retry_pending"):
+                    for row in part.get(kind) or ():
+                        ident = row.get("id") or row.get("release")
+                        if ident:
+                            current[name + ":" + str(ident)] = kind
+                for key in list(pending):
+                    if key.startswith(name + ":") and key not in current:
+                        del pending[key]
+                for key, kind in current.items():
+                    row = pending.setdefault(key, {"count": 0, "since": now})
+                    if not row["count"] or now - row.get("checked", 0) >= RETRY:
+                        row.update(count=row["count"]+1, checked=now)
+                    row["kind"] = kind
+            self.data["repair_pending"] = bool(pending)
+            escalated = [key for key, row in pending.items() if row["count"] >= TRIES and not row.get("notified")]
             if report.get("repairs"):
                 self.note("upkeep: %d repair(s) in Sonarr and Radarr" % report["repairs"])
+            for name in ("sonarr", "radarr"):
+                if (report.get(name) or {}).get("rescan_started"):
+                    self.note("upkeep: targeted series rescan started")
             self.save()
-        key = "upkeep " + "|".join(sorted(left))[:200]
-        if left and key not in self.data.get("alerts", {}):   # one alert for one set of problems, not one every six hours
-            self.alert(key, "%d download(s) need a look\n%s\nSee them with: activity" % (len(left), "\n".join(left[:12])))
+        if escalated:
+            # One notification for a set of newly sustained cases. An assistant
+            # deferring one item cannot make the listener immediately email it.
+            key = "download-review " + hashlib.sha256("|".join(sorted(escalated)).encode()).hexdigest()
+            self.alert(key, "%d download(s) still unresolved after %d checks need a look\nTag will keep retrying automatic repairs. See them with: activity" % (len(escalated), TRIES))
+            with self.lock:
+                if key in self.data.get("alerts", {}):
+                    for ident in escalated:
+                        if ident in pending:
+                            pending[ident]["notified"] = True
+                    self.save()
 
     def mend(self):
         """Connect a media share again when a saved library folder has gone missing. True when one came back."""
@@ -311,7 +344,7 @@ class Listener:
             was_away = bool(self.data.get("managers_away"))
             self.catch_up()
             recovered = was_away and not self.data.get("managers_away")
-        care_interval = RETRY if any(not key.endswith("-health") for key in self.data.get("health_checks",{})) else CATCH_UP
+        care_interval = RETRY if self.data.get("repair_pending") or any(not key.endswith("-health") for key in self.data.get("health_checks",{})) else CATCH_UP
         if woke or recovered or now - self.cared_for > care_interval:
             self.cared_for = now
             self.care()
@@ -407,6 +440,10 @@ class Listener:
         if not self.settings().get("notify"):
             return
         for item_id,about,why,at in inbox.pending_notifications(self.state):
+            # Upkeep owns download alerts: no per-item mail before it has retried.
+            if item_id.startswith("download-") and self.settings().get("upkeep"):
+                inbox.notified(self.state,item_id,at)
+                continue
             # Only a fixed configured transport; inbox data is message text, never a command.
             key="deferred %s %.6f"%(item_id,at)
             self.alert(key,"something needs you\nThe assistant set aside an inbox item. Open Tag inbox to review the reason.")
