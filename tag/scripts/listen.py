@@ -19,7 +19,7 @@ import inbox
 SETTLE = 90        # seconds to wait after an import before working on the folder
 RETRY = 300        # wait before trying a folder again (another run is going, the share is away, the file is new)
 CATCH_UP = 3600    # ask the managers what was imported, in case a message was lost
-TRIES = 12        # alert threshold, never an expiry for retryable failures
+TRIES = 3         # alert threshold, never an expiry for retryable failures
 ANNOUNCE_GAP = 6 * 3600   # a title announced once is not announced again for this long
 PORT = 8793
 FULL = "(full run)"   # the queue entry for a regular run of everything
@@ -113,11 +113,15 @@ class Listener:
         now = self.clock()
         with self.lock:
             sent = self.data.setdefault("alerts", {})
-            if now - sent.get(key, 0) < ALERT_GAP:
+            attempts = self.data.setdefault("alert_attempts", {})
+            if (key in sent and now - sent[key] < ALERT_GAP) or (key in attempts and now - attempts[key] < RETRY):
                 return
-            sent[key] = now
+            attempts[key] = now
         result = self.notify("Tag: " + text)
         with self.lock:
+            if result:
+                sent[key] = now
+                attempts.pop(key, None)
             if result is not None:
                 self.note(("alert sent: " if result else "alert could not be sent: ") + text.splitlines()[0][:120])
             self.save()
@@ -240,7 +244,10 @@ class Listener:
         self.data["managers_away"] = 0
         self.data.pop("managers_away_since", None)
         if recovering:
-            with self.lock:self.note("manager connection recovered; checking missed imports")
+            with self.lock:
+                self.note("manager connection recovered; checking missed imports")
+                self.data.setdefault("alerts", {}).pop("managers",None)
+                self.data.setdefault("alert_attempts", {}).pop("managers",None)
         roots = self.roots()
         for kind, remote, at in found:
             folder = local_folder(roots, kind, remote)
@@ -335,6 +342,9 @@ class Listener:
                     self.data["queue"].pop(folder, None)
                 self.data.pop("waiting", None)
                 self.data["handled"][folder] = began
+                if outcome == "done":
+                    self.data.setdefault("alerts", {}).pop("import retry " + folder,None)
+                    self.data.setdefault("alert_attempts", {}).pop("import retry " + folder,None)
                 self.note(("done" if outcome == "done" else "gave up") + ": " + folder + (" (" + detail + ")" if detail else ""))
             show = str((self.roots() or {}).get("tv") or "")
             if (outcome == "done" and self.later and folder != FULL and show and folder.startswith(show.rstrip("/") + "/")

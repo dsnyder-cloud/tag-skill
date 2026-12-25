@@ -434,6 +434,23 @@ class Fixture(unittest.TestCase):
         self.assertEqual(worker.data["managers_away"],0)
         self.assertEqual(len(care),2)
 
+    def test_failed_alert_delivery_retries_without_six_hour_suppression(self):
+        import listen
+        now=[100000.0]; calls=[]; results=[False,True]
+        worker=listen.Listener(tag.STATE,lambda:self.roots,lambda folder:("done",""),lambda since:[],
+            clock=lambda:now[0],notify=lambda text:calls.append(text) or results.pop(0),shares=lambda:{})
+        worker.alert("nas","Unavailable")
+        self.assertNotIn("nas",worker.data["alerts"])
+        worker.alert("nas","Unavailable")
+        self.assertEqual(len(calls),1)
+        now[0]+=listen.RETRY+1
+        worker.alert("nas","Unavailable")
+        self.assertEqual(len(calls),2)
+        self.assertIn("nas",worker.data["alerts"])
+        now[0]+=listen.RETRY+1
+        worker.alert("nas","Unavailable")
+        self.assertEqual(len(calls),2)
+
     def test_service_request_tries_again(self):
         import engine,urllib.error
         calls=[]
