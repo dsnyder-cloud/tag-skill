@@ -27,8 +27,8 @@ alone. Some examples:
   depends on it.
 - Want details and backgrounds but no posters or banners? Say "don't fill posters or banners"
   once. Each kind of file has its own switch.
-- Only want thumbnails for a folder of clips, photos or a mix of the two? The video-thumbnail
-  and photo-indexing actions work independently, with no keys at all.
+- Only want thumbnails or local metadata for clips, photos or a mix of the two? The video-thumbnail,
+  video-metadata and photo-indexing actions work independently, with no provider keys.
 
 The first time you use it, the assistant asks which parts you want and sets up only those.
 
@@ -184,7 +184,7 @@ Good to know:
 
 These are independent of the movie/TV library and of each other. Choose folders outside the
 movie and TV libraries; the same folder can hold a mix of videos and photos, and you can run
-both actions on it. Empty folders and unrelated file types have nothing to do.
+the relevant actions independently. Empty folders and unrelated file types have nothing to do.
 
 ```sh
 ./run thumbs --folder "/absolute/Clips" --folder "/absolute/Downloads" --save
@@ -196,7 +196,7 @@ both actions on it. Empty folders and unrelated file types have nothing to do.
 ```
 
 Each `--save` replaces that action's complete saved folder list. Without `--save`, explicit
-folders apply only to that run. Both scan subfolders (including ordinary names such as
+folders apply only to that run. All three actions scan subfolders (including ordinary names such as
 `@creator`), skipping hidden, linked, recycle and named NAS system folders such as `@eaDir`.
 
 - **Video metadata:** `./run metadata` recursively creates a same-basename
@@ -204,7 +204,8 @@ folders apply only to that run. Both scan subfolders (including ordinary names s
   `--folder` for a one-time selection. It reads embedded container tags and
   filename evidence, records technical details, leaves uncertain fields empty,
   and never replaces existing NFOs or edits videos. No online lookup. The `nfo`
-  kind switch applies. Schedule this action independently of thumbnails if desired;
+  kind switch applies. Schedule this action independently of thumbnails if desired (pass only the roots
+  that should get NFOs if some folders need thumbnails alone);
   `--limit N` bounds each folder's new probes per pass. A successful batch refreshes
   its catalog once through the existing after-run hook; failures retry with backoff.
 
@@ -225,9 +226,9 @@ folders apply only to that run. Both scan subfolders (including ordinary names s
   modified; decode errors are reported.
 
 A plain configured `./run` includes saved video-thumbnail folders between details/artwork and
-markers (named library actions do not). Photo scans always run separately as `./run photos`.
-There is no built-in timer just for photo or extra-video scans: if automatic monitoring is
-wanted, use your own OS scheduler. `./run progress` shows their separate progress.
+markers (named library actions do not). Photo and local video metadata scans run separately
+as `./run photos` and `./run metadata`. There is no built-in timer for these extra-media scans;
+use your own OS scheduler if desired. `./run progress` shows their separate progress.
 
 ## Sonarr, Radarr and SABnzbd (optional)
 
@@ -365,12 +366,13 @@ your folders.
   Activity with the library, `./run trailers` fetches every missing trailer once
   `./run kinds --on trailer` has turned them on, and
   the library actions are `audit`, `fill`, `logos`, `markers`, `complete`, and `enrich`;
-  standalone extra-media actions are `thumbs` and `photos`:
+  standalone extra-media actions are `thumbs`, `metadata` and `photos`:
 
       ./run audit --movies "/absolute/Movies" --tv "/absolute/TV Shows"
       ./run configure --default complete --movies "/absolute/Movies" --tv "/absolute/TV Shows"
       ./run
       ./run thumbs --folder "/absolute/Other Videos" --save
+      ./run metadata --folder "/absolute/Other Videos"
       ./run photos --folder "/absolute/Photos" --save
 
   See `./run --help` for all commands. Folders given on the command line are used for that run only. `--target "/absolute/title
@@ -381,7 +383,7 @@ your folders.
   imports. Marker work and `./run trailers` each have a lane of their own, so they never keep
   another run out: a full run moves to the markers lane when it gets that far, marker work
   pauses while any other run is going, and `./run progress` shows separate activity. Extra-video
-  and photo scans also have independent locks.
+  metadata and photo scans also have independent locks.
 - Saved choices, scan history, sound fingerprints and backups live in `.state`; tools in
   `.runtime`; keys in `keys`. None of them are in Git. Keys can also come from the files named
   by `TMDB_API_KEY_FILE`, `TVDB_API_KEY_FILE` and `FANART_API_KEY_FILE`, or a folder named by
