@@ -451,6 +451,26 @@ class Fixture(unittest.TestCase):
         worker.alert("nas","Unavailable")
         self.assertEqual(len(calls),2)
 
+    def test_sustained_manager_upkeep_error_alerts_and_resets(self):
+        import listen
+        now=[100000.0]; sent=[]; result=[{"sonarr":{"problem":"Connection timed out"},"radarr":{"health":[]}}]
+        worker=listen.Listener(tag.STATE,lambda:self.roots,lambda folder:("done",""),lambda since:[],
+            clock=lambda:now[0],notify=lambda text:sent.append(text) or True,
+            upkeep=lambda:result[0],shares=lambda:{})
+        for _ in range(listen.TRIES):
+            worker.look_after()
+            now[0]+=listen.RETRY+1
+        self.assertEqual(sum("Sonarr check has a sustained problem" in x for x in sent),1)
+        worker.look_after()
+        self.assertEqual(len(sent),1)
+        result[0]={"sonarr":{"health":[]},"radarr":{"health":[]}}
+        worker.look_after()
+        self.assertNotIn("sonarr-check",worker.data["health_checks"])
+        result[0]={"sonarr":{"problem":"Connection timed out"},"radarr":{"health":[]}}
+        for _ in range(listen.TRIES):
+            worker.look_after();now[0]+=listen.RETRY+1
+        self.assertEqual(len(sent),2)
+
     def test_service_request_tries_again(self):
         import engine,urllib.error
         calls=[]

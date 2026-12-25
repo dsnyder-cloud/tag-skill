@@ -126,16 +126,38 @@ class Listener:
                 self.note(("alert sent: " if result else "alert could not be sent: ") + text.splitlines()[0][:120])
             self.save()
 
+    def health_check(self, key, label, problem=None, suppress=False):
+        """Persist consecutive failures for each recurring check; alert only after sustained failure."""
+        alert_key = "health " + key
+        with self.lock:
+            health = self.data.setdefault("health_checks", {})
+            if not problem:
+                health.pop(key, None)
+                self.data.setdefault("alerts", {}).pop(alert_key, None)
+                self.data.setdefault("alert_attempts", {}).pop(alert_key, None)
+                self.save()
+                return
+            row = health.setdefault(key, {"count": 0, "since": self.clock()})
+            row.update(count=row["count"]+1, checked=self.clock(), reason=str(problem)[:160])
+            count=row["count"]
+            self.save()
+        if count >= TRIES and not suppress:
+            self.alert(alert_key, "%s has a sustained problem (%d consecutive checks)\n%s\nTag will keep checking." %
+                       (label, count, str(problem)[:160]))
+
     def care(self):
         """Hourly: keep Tag's webhook pointing at this computer, remember the shares, send the daily summary."""
         try:
             changed = self.heal()
+            self.health_check("webhook", "Manager webhook check")
             if changed:
                 with self.lock:
                     self.note("this computer's address changed; updated the webhook in " + " and ".join(changed))
         except Exception as err:
             with self.lock:
                 self.note("could not check the webhook address: " + str(err)[:100])
+            self.health_check("webhook", "Manager webhook check", type(err).__name__,
+                              suppress=bool(self.data.get("managers_away")))
         mounted = self.shares()
         roots = [str(v) for v in self.roots().values()]
         with self.lock:
@@ -175,7 +197,23 @@ class Listener:
         except Exception as err:
             with self.lock:
                 self.note("could not check Sonarr and Radarr: " + str(err)[:100])
+            self.health_check("upkeep", "Sonarr/Radarr upkeep", type(err).__name__,
+                              suppress=bool(self.data.get("managers_away")))
             return
+        self.health_check("upkeep", "Sonarr/Radarr upkeep")
+        for name in ("sonarr", "radarr", "sabnzbd"):
+            part = report.get(name)
+            if not isinstance(part, dict):continue
+            problem = part.get("problem")
+            self.health_check(name+"-check",name.capitalize()+" check",
+                              (str(problem)[:160] if problem else None),
+                              suppress=bool(self.data.get("managers_away")) and name in ("sonarr","radarr"))
+            if not problem:
+                issues = part.get("health") or []
+                db = bool(part.get("database_locked_lately"))
+                description = ("%d health warning(s)%s; see Tag activity" %
+                               (len(issues), ", recent database lock errors" if db else "")) if issues or db else None
+                self.health_check(name+"-health",name.capitalize()+" health",description)
         left = ["%s: %s" % (name, row.get("release")) for name in ("sonarr", "radarr") for row in (report.get(name) or {}).get("needs_attention") or ()]
         inbox.downloads(self.state, report, self.clock())   # what is left to judge waits in the inbox for an assistant or the person
         with self.lock:
@@ -272,7 +310,8 @@ class Listener:
             was_away = bool(self.data.get("managers_away"))
             self.catch_up()
             recovered = was_away and not self.data.get("managers_away")
-        if woke or recovered or now - self.cared_for > CATCH_UP:
+        care_interval = RETRY if any(not key.endswith("-health") for key in self.data.get("health_checks",{})) else CATCH_UP
+        if woke or recovered or now - self.cared_for > care_interval:
             self.cared_for = now
             self.care()
         hours = self.settings().get("full_run_hours") or 0
@@ -601,6 +640,7 @@ def status(state):
         except OSError:
             running = True
     return {"running": running, "port": data.get("port"), "working": data.get("working"), "waiting": data.get("waiting"),
+            "health_checks": data.get("health_checks") or {},
             "queue": sorted(data.get("queue") or {}), "recent": (data.get("log") or [])[-8:]}
 
 

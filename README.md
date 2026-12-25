@@ -14,7 +14,7 @@ It has several parts, and **you use only the ones you want**.
 | **Trailers** (off until you ask) | Each movie's and show's trailer saved beside it as `trailer.mp4` | A small extra download of tools |
 | **Thumbnails for other videos** | Hidden 960 × 540 JPEGs beside videos in extra folders, including subfolders | Nothing extra |
 | **Photo indexing** | A local catalog and hidden, upright, aspect-preserving JPEG thumbnails beside supported photos | Nothing extra |
-| **Catalog refresh and alerts** | Optional commands to refresh a player's catalog, announce a newly imported movie or updated show, or report problems | Your own commands |
+| **Catalog refresh and alerts** | Optional commands to refresh a player's catalog, announce a newly imported movie or updated show, or report sustained problems by email or another method | SMTP or your own command |
 | **Housekeeping** | A health check of the folders, tidying files left behind when a video is replaced, and removing a whole kind of file | Nothing extra |
 | **Sonarr, Radarr and SABnzbd** | Answers about your library, what's on, what's downloading and what's new; adding a title; running Tag by itself when something is imported; keeping the apps' Activity in order when downloads get stuck | Those apps and their keys |
 
@@ -313,8 +313,46 @@ They are distinct so a busy library needn't generate a stream of messages.
 |---|---|
 | `--after-run 'command'` | When a run that may have written library files ends, including a completed import. The command is started without waiting for it. Targeted title runs set `TAG_TARGET` to the title folder. Standalone extra-video scans pass each affected root through the same variable, once per changed root, including newly detected videos that already have thumbnails. Unchanged extra-video scans and photo scans stay quiet. A full library run leaves `TAG_TARGET` unset; audits do not request a refresh. |
 | `--announce 'command'` | After the listener finishes a new movie or updated show with no problem or file still arriving. It passes one message as the last argument, such as `Added: Film Title` or `Show updated: Series Title`. Repeated announcements for the same title are limited during a six-hour window, not sent for each episode. Full scans and extra-video scans don't send announcements. |
-| `--notify 'command'` | Alerts when the listener can't complete an import, the share stays away, a manager repeatedly fails to answer, or the regular full run fails. The message is the last argument; repeated alerts are limited. |
+| `--notify 'command'` | Alerts when an import fails permanently or repeatedly, the share stays away, manager history, webhook or health checks repeatedly fail, or the regular full run fails. Retryable work stays queued. The message is the last argument; successful alerts are deduplicated and failed deliveries retry. |
 | `--daily-summary on` | One summary of imports and problems a day through your alert command. |
+
+**Choose your notification method.** Use an existing email, push-notification or messaging
+helper as the command, or use the bundled SMTP email helper. Tag passes a single plain-text
+message as its final argument, with the subject on the first line. It does not invoke a shell,
+and checks the command's exit status. A successful notification is limited to once per
+incident per six hours; a failed notification is not counted as sent. Transport setup is
+optional; an independently scheduled health check is useful if the listener or Mac itself
+stops running.
+
+For SMTP, create a private JSON config outside the tracked checkout (example values only):
+
+```json
+{
+  "host": "smtp.example.com",
+  "port": 465,
+  "tls": "ssl",
+  "username": "alerts@example.com",
+  "password_file": "/absolute/private/smtp-password.txt",
+  "from": "alerts@example.com",
+  "to": ["owner@example.com"]
+}
+```
+
+Use the provider's app password in a separate local file. Set both private files to mode
+600; never paste passwords into the command, commit them, or share them with an assistant.
+Use `"tls": "starttls"` and port 587 when your provider requires STARTTLS. Certificate
+validation remains enabled. Configure the command using the actual absolute script path:
+
+```sh
+./run auto --notify 'python3 -B "/absolute/tag-skill/tag/scripts/notify_email.py" --config "/absolute/private/smtp.json"'
+./run auto --notify off
+```
+
+The listener sends a one-time test once enabled. For a custom delivery method, replace
+the command with the supported helper for that service (the last argument must accept the
+notification text; exit nonzero if delivery fails). Keep alert and announcement settings
+separate.
+
 | `--assistant 'command'` | Launches your chosen command-line assistant when a new inbox item needs judgment. |
 
 For example, supply the absolute command for a local script that understands your player's
