@@ -230,6 +230,11 @@ markers (named library actions do not). Photo and local video metadata scans run
 as `./run photos` and `./run metadata`. There is no built-in timer for these extra-media scans;
 use your own OS scheduler if desired. `./run progress` shows their separate progress.
 
+If the NAS or a metadata service is unavailable, queued imports are retained and retried
+every five minutes until the service recovers; a prolonged outage can alert you without
+discarding the import. The listener retries missed-import history checks during a manager
+outage without advancing its last successful timestamp.
+
 ## Sonarr, Radarr and SABnzbd (optional)
 
 If you use any of these, Tag can connect to them. You can use this part without the rest, or

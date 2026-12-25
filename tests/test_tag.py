@@ -381,6 +381,59 @@ class Fixture(unittest.TestCase):
         self.assertEqual(outcome,"later")
         self.assertIn("example.org",detail)
 
+    def test_transient_import_survives_retry_limit_and_listener_restart(self):
+        import listen
+        now=[100000.0]
+        answers=["later"]
+        folder=str(self.title)
+        notifications=[]
+        def run(_):
+            return (answers[0], "No route to host. Tag will retry later." if answers[0]=="later" else "1 files made")
+        def worker():
+            return listen.Listener(tag.STATE,lambda:self.roots,run,lambda since:[],clock=lambda:now[0],
+                                   shares=lambda:{},notify=lambda text:notifications.append(text) or True)
+        first=worker()
+        first.add(folder,delay=0)
+        for i in range(listen.TRIES+5):
+            self.assertEqual(first.step(),(folder,"later"))
+            self.assertIn(folder,first.data["queue"])
+            self.assertNotIn(folder,first.data["handled"])
+            now[0]+=listen.RETRY+1
+        self.assertEqual(sum("keep retrying" in n for n in notifications),1)
+        second=worker()
+        self.assertIn(folder,second.data["queue"])
+        answers[0]="done"
+        self.assertEqual(second.step(),(folder,"done"))
+        self.assertNotIn(folder,second.data["queue"])
+        self.assertIn(folder,second.data["handled"])
+
+    def test_manager_outage_retries_without_advancing_watermark(self):
+        import listen
+        now=[10000.0]
+        attempts=[]; care=[]; fail=[True]
+        def imports(since):
+            attempts.append(since)
+            if fail[0]:raise OSError("No route to host")
+            return []
+        worker=listen.Listener(tag.STATE,lambda:self.roots,lambda folder:("done",""),imports,
+            clock=lambda:now[0],shares=lambda:{},heal=lambda:care.append(now[0]) or [])
+        worker.data["seen"]=5000
+        worker.step()
+        self.assertEqual(worker.data["seen"],5000)
+        now[0]+=listen.RETRY+1
+        worker.tick=now[0]-5
+        worker.step()
+        self.assertEqual(attempts,[4940,4940])
+        self.assertEqual(len(care),1)
+        fail[0]=False
+        now[0]+=listen.RETRY+1
+        worker.tick=now[0]-5
+        worker.step()
+        self.assertEqual(len(attempts),3)
+        self.assertEqual(worker.data["seen"],now[0])
+        self.assertEqual(worker.data["managers_away"],0)
+        self.assertEqual(len(care),2)
+
     def test_service_request_tries_again(self):
         import engine,urllib.error
         calls=[]

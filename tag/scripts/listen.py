@@ -19,7 +19,7 @@ import inbox
 SETTLE = 90        # seconds to wait after an import before working on the folder
 RETRY = 300        # wait before trying a folder again (another run is going, the share is away, the file is new)
 CATCH_UP = 3600    # ask the managers what was imported, in case a message was lost
-TRIES = 12
+TRIES = 12        # alert threshold, never an expiry for retryable failures
 ANNOUNCE_GAP = 6 * 3600   # a title announced once is not announced again for this long
 PORT = 8793
 FULL = "(full run)"   # the queue entry for a regular run of everything
@@ -97,6 +97,7 @@ class Listener:
         self.data.setdefault("seen", 0)        # imports up to this time are dealt with
         self.data.setdefault("log", [])
         self.caught_up = 0
+        self.cared_for = 0
         self.tick = self.clock()
 
     def save(self):
@@ -229,12 +230,17 @@ class Listener:
             with self.lock:
                 self.note("could not ask the managers: " + str(err)[:120])
                 self.data["managers_away"] = self.data.get("managers_away", 0) + 1
+                self.data.setdefault("managers_away_since", now)
                 away = self.data["managers_away"]
                 self.save()
             if away >= 3:
-                self.alert("managers", "Sonarr or Radarr has not answered for %d hours\n%s\nImports are not being noticed by the hourly check." % (away, str(err)[:160]))
+                self.alert("managers", "Sonarr or Radarr has not answered for %d consecutive checks\n%s\nTag will retry every five minutes and catch up on missed imports." % (away, str(err)[:160]))
             return
+        recovering = bool(self.data.get("managers_away"))
         self.data["managers_away"] = 0
+        self.data.pop("managers_away_since", None)
+        if recovering:
+            with self.lock:self.note("manager connection recovered; checking missed imports")
         roots = self.roots()
         for kind, remote, at in found:
             folder = local_folder(roots, kind, remote)
@@ -250,8 +256,17 @@ class Listener:
         now = self.clock()
         woke = now - self.tick > 120   # the computer slept
         self.tick = now
-        if woke or now - self.caught_up > CATCH_UP:
+        # Retry history lookups while the managers are away, without running hourly
+        # maintenance more often than intended. The saved watermark only advances
+        # after a successful response, so missed webhooks remain recoverable.
+        recovered = False
+        interval = RETRY if self.data.get("managers_away") else CATCH_UP
+        if woke or now - self.caught_up > interval:
+            was_away = bool(self.data.get("managers_away"))
             self.catch_up()
+            recovered = was_away and not self.data.get("managers_away")
+        if woke or recovered or now - self.cared_for > CATCH_UP:
+            self.cared_for = now
             self.care()
         hours = self.settings().get("full_run_hours") or 0
         with self.lock:
@@ -303,15 +318,18 @@ class Listener:
                 self.alert("share", "the media share has been away for %d minutes\nImports are waiting: %s" % ((began - since) // 60, folder))
         elif outcome != "later":
             self.data.pop("away_since", None)
+        retry_alert = False
         with self.lock:
             self.data.pop("working", None)
             current = self.data["queue"].get(folder)
             again = current is not None and current["due"] > began   # another import arrived meanwhile
-            if outcome == "later" and entry.get("tries", 0) < TRIES:
+            if outcome == "later":
                 if not again:
                     wait = SETTLE if detail == NEW else RETRY   # a video that is still being copied is ready soon
                     self.data["queue"][folder] = {"due": self.clock() + wait, "tries": entry.get("tries", 0) + (0 if detail == "busy" else 1)}
                 self.data["waiting"] = detail
+                retry_alert = detail not in ("busy", NEW, AWAY) and self.data["queue"][folder].get("tries", 0) >= TRIES
+                if detail != "busy": self.note("retry scheduled: " + folder + " (" + detail[:140] + ")")
             else:
                 if not again:
                     self.data["queue"].pop(folder, None)
@@ -325,6 +343,8 @@ class Listener:
             if outcome == "done" and STILL in detail and folder not in self.data["queue"]:
                 self.data["queue"][folder] = {"due": self.clock() + SETTLE, "tries": 0}   # back for the episodes that were still being copied
             self.save()
+        if retry_alert:
+            self.alert("import retry " + folder, "an import is still waiting; Tag will keep retrying\n%s\n%s" % (folder, detail))
         if outcome != "done" and folder not in self.data["queue"]:
             self.alert("import " + folder, "could not handle an import\n%s\n%s" % (folder, detail or "no reason given"))
         return folder, outcome
@@ -365,7 +385,7 @@ class Listener:
         with self.lock:
             key, self.marking = self.marking, None
             entry = self.data["queue"].get(key) or {}
-            if outcome == "later" and entry.get("tries", 0) < TRIES:
+            if outcome == "later":
                 self.data["queue"][key] = {"due": self.clock() + RETRY, "tries": entry.get("tries", 0) + 1}
             else:
                 self.data["queue"].pop(key, None)
@@ -425,6 +445,13 @@ def token(keys_dir, state):
     return value
 
 
+def transient(detail):
+    text=detail.casefold()
+    return any(term in text for term in ("tag will retry later", "no route to host", "network is unreachable",
+        "connection refused", "connection reset", "timed out", "timeout", "host is down", "volume",
+        "library path", "input/output error", "stale file handle", "resource temporarily unavailable",
+        "transport endpoint is not connected", "service unavailable", "bad gateway"))
+
 def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None):
     def full():
         """The regular full run goes on by itself, so imports are still handled while it works."""
@@ -466,7 +493,7 @@ def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None
             command = [str(launcher)] if everything else [str(launcher), "fill", "--target", folder, "--priority"]
             done = subprocess.run(command, capture_output=True, text=True, timeout=(72 if everything else 12) * 3600)
         except subprocess.TimeoutExpired:
-            return "failed", "took too long"
+            return "later", "import timed out; Tag will retry later"
         if "Resource temporarily unavailable" in done.stderr:
             return "later", "busy"
         try:
@@ -474,7 +501,7 @@ def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None
         except ValueError:
             text = (done.stderr or done.stdout).strip().splitlines()
             text = text[-1][:160] if text else "no answer"
-            return ("later", text) if "volume" in text or "library path" in text else ("failed", text)
+            return ("later", text) if transient(text) else ("failed", text)
         if report.get("stopped"):
             return "later", "busy"
         rows = report.get("titles") or []
@@ -484,8 +511,8 @@ def run_tag(launcher, settings=lambda: {}, state=None, problem=lambda text: None
             return "later", NEW
         made = sum(len(row.get("created") or []) for row in rows)
         issues = [issue for row in rows for issue in row.get("issues", [])]
-        if not everything and any("Tag will retry later" in issue for issue in issues):   # a service was away: this import is not finished
-            return "later", issues[0][:140]
+        if not everything and any(transient(issue) for issue in issues):   # a service was away: this import is not finished
+            return "later", next(issue for issue in issues if transient(issue))[:140]
         arriving = sum(row.get("unsettled") or 0 for row in rows)
         # One line per title, not per episode: when several episodes of a show arrive in a row, only the first is announced.
         if not everything and made and not arriving and not issues and settings().get("announce") and time.time() - told.get(folder, 0) > ANNOUNCE_GAP:
@@ -519,11 +546,14 @@ class Markers:
             report = json.loads((self.state / "markers-run.json").read_text())
         except ValueError:
             lines = errors.strip().splitlines()
-            return "failed", lines[-1][:160] if lines else "no answer"
+            detail=lines[-1][:160] if lines else "no answer"
+            return ("later" if transient(detail) else "failed"),detail
         if report.get("stopped"):
             return "later", "busy"
         rows = report.get("titles") or []
         issues = [issue for row in rows for issue in row.get("issues", [])]
+        if any(transient(issue) for issue in issues):
+            return "later", next(issue for issue in issues if transient(issue))[:140]
         return "done", "%d files made" % sum(len(row.get("created") or []) for row in rows) + ("; " + issues[0][:100] if issues else "")
 
     def stop(self):

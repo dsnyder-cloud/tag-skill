@@ -12,4 +12,4 @@ export PATH="$base/.runtime/bin:$base/.runtime/env/bin:$PATH"
 export PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$base/.runtime/tmp"
 export TMPDIR="$base/.runtime/tmp"
-exec python3 -B "$base/tag/scripts/tag.py" "$@"
+exec "${TAG_PYTHON:-python3}" -B "$base/tag/scripts/tag.py" "$@"
