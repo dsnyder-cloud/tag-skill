@@ -265,11 +265,12 @@ again, and so can a library video that is damaged; both wait for your yes.
 
 Say "keep Sonarr and Radarr in order by yourself" and Tag does the safe repairs on every run
 and, with the listener, every hour. Tag verifies already-present episode files before requesting a
-targeted Sonarr series rescan, checks unresolved imports every five minutes, and sends one grouped
+targeted Sonarr series rescan, checks unresolved imports every five minutes, and, if enabled, sends one grouped
 alert only after repeated unsuccessful checks. No rejection or redownload is triggered by a missing
 database record; transient preview failures are retried automatically.
 You can also give a standing yes for replacing wrong or damaged downloads. The first-run
 questions ask about both.
+Tag also repairs unassigned single episodes whose release uses the episode air year and partial season packs whose exact series, episode numbers and titles prove the remaining files match. It does not override ambiguous mappings. Turn off alerts independently of automatic upkeep with `./run auto --notify off`.
 
 The report also says when the apps are struggling (their own warnings, a database that
 couldn't be written to, a log level that is too chatty, a download program that doesn't pause

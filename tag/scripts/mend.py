@@ -105,6 +105,112 @@ def import_item(name, f, download):
     return item
 
 
+def year_named_episode(t, group, files, real, cache):
+    """An episode's air year sometimes gets parsed as the series' premiere year.
+
+    Only resolve a wholly unassigned, single-file download with the sole objection
+    Unknown Series, an exact title/year/episode release and basename, one unique
+    canonical series, a matching air year, and an episode not already in the library.
+    Never override conflicting series/episode mappings or other rejections.
+    """
+    if len(group) != 1 or len(files) != 1 or len(real) != 1:
+        return None
+    row, f = group[0], real[0]
+    if (row.get("seriesId") or row.get("episodeId") or f.get("series") or f.get("episodes")
+            or not row.get("downloadId") or not f.get("quality") or not f.get("languages") or (f.get("size") or 0) <= 1024*1024
+            or [r.get("reason") for r in f.get("rejections") or ()] != ["Unknown Series"]):
+        return None
+    release = row.get("title") or ""
+    match = re.fullmatch(r"(.+?)[. _-]+((?:19|20)\d{2})[. _-]+S(\d{1,2})E(\d{1,3})[. _-].+", release, re.I)
+    path = PurePosixPath(str(f.get("path") or ""))
+    if not match or not path.is_absolute() or ".." in path.parts or path.stem.casefold() != release.casefold():
+        return None
+    title, year, season, episode = match.groups()
+    # Strict punctuation normalization, not fuzzy/substring matching.
+    canonical = lambda text: " ".join(re.findall(r"[a-z0-9]+", str(text).casefold()))
+    if not canonical(title) or int(season) < 1 or int(episode) < 1:
+        return None
+    if "series" not in cache:
+        cache["series"] = call(t, "sonarr", "/series") or []
+    choices = [x for x in cache["series"] if canonical(x.get("title")) == canonical(title)]
+    if len(choices) != 1:
+        return None
+    series = choices[0]
+    if not series.get("id") or int(series.get("year") or 0) >= int(year):
+        return None
+    sid = series["id"]
+    if sid not in cache:
+        cache[sid] = call(t, "sonarr", "/episode?seriesId=%d" % sid) or []
+    eps = [e for e in cache[sid] if e.get("seriesId") == sid and e.get("seasonNumber") == int(season)
+           and e.get("episodeNumber") == int(episode)]
+    if len(eps) != 1 or eps[0].get("hasFile") is not False or not eps[0].get("id") or str(eps[0].get("airDate") or "")[:4] != year:
+        return None
+    return import_item("sonarr", {**f, "series": series, "episodes": eps}, row["downloadId"])
+
+
+def verified_season_pack(t, group, files, real, series, cache):
+    """Recover only a season pack with exact show, season, and episode-title evidence.
+
+    Sonarr sometimes rejects the remaining files of a partially imported season as
+    not in the grabbed release despite assigning the correct episode IDs. Require
+    every missing episode in the queue to be present once with that sole rejection.
+    """
+    if len(group) < 2 or len(real) != len(files) or not real or not series or not series.get("id"):
+        return None
+    sid = series["id"]
+    row = group[0]
+    did = row.get("downloadId")
+    if not did or any(r.get("seriesId") != sid or not r.get("episodeId") or r.get("downloadId") != did
+                      or r.get("status") != "completed" for r in group):
+        return None
+    release = row.get("title") or ""
+    canonical = lambda text: re.sub(r"[^a-z0-9]", "", str(text).casefold())
+    m = re.match(r"^(.+?)[. _-]+[\[(]?((?:19|20)\d{2})[\])]?[. _-]+S(\d{1,2})(?![E0-9])(?:[. _-]|$)",release,re.I)
+    if not m or canonical(m[1]) != canonical(series.get("title")) or int(m[2]) != series.get("year"):
+        return None
+    season = int(m[3])
+    if season < 1:
+        return None
+    if sid not in cache:
+        cache[sid] = call(t, "sonarr", "/episode?seriesId=%d" % sid) or []
+    episodes = {e["id"]:e for e in cache[sid] if e.get("id")}
+    wanted = {r["episodeId"] for r in group}
+    if len(wanted) != len(group) or any(i not in episodes or episodes[i].get("seriesId") != sid
+              or episodes[i].get("seasonNumber") != season or episodes[i].get("hasFile") not in (True, False) for i in wanted):
+        return None
+    missing = {i for i in wanted if episodes[i]["hasFile"] is False}
+    selected, seen = [], set()
+    for f in real:
+        proposed = f.get("episodes") or []
+        if ((f.get("series") or {}).get("id") != sid or len(proposed) != 1
+                or not f.get("quality") or not f.get("languages") or (f.get("size") or 0) <= 1024*1024):
+            return None
+        eid = proposed[0].get("id")
+        if eid not in missing or eid in seen:
+            return None
+        e = episodes[eid]
+        n = e.get("episodeNumber")
+        if not isinstance(n,int) or n < 1:
+            return None
+        path = PurePosixPath(str(f.get("path") or ""))
+        if not path.is_absolute() or ".." in path.parts:
+            return None
+        fm = re.fullmatch(r"(.+?)[. _-]+S(\d{1,2})E(\d{1,3})[. _-]+(.+)",path.stem,re.I)
+        if not fm or canonical(fm[1]) != canonical(series.get("title")) or int(fm[2]) != season or int(fm[3]) != n:
+            return None
+        title = norm(e.get("title") or "",False)
+        suffix = norm(fm[4],False)
+        if not title or not (suffix == title or suffix.startswith(title+" ")):
+            return None
+        expected = "Episode %dx%02d was not found in the grabbed release: " % (season,n)
+        # Match the exact manager-generated reason, not other objections.
+        rejections = [r.get("reason") for r in f.get("rejections") or ()]
+        if rejections != [expected+release]:
+            return None
+        selected.append(import_item("sonarr",f,did));seen.add(eid)
+    return selected if seen == missing else None
+
+
 def queue(t, name):
     rows = call(t, name, "/queue?pageSize=1000&%s=true" % KINDS[name]["unknown"])["records"]
     grouped = collections.defaultdict(list)
@@ -211,7 +317,7 @@ def look(t, name, fix):
     out["in_activity"] = len(rows)
     out["states"] = dict(collections.Counter("%s/%s" % (r.get("status"), r.get("trackedDownloadState")) for r in rows))
     remove = []
-    disk_cache, rescans = {}, {}
+    disk_cache, rescans, match_cache, verified_matches = {}, {}, {}, []
     for download, group in grouped.items():
         first, said = group[0], messages(group)
         state, title = first.get("trackedDownloadState"), first.get("title")
@@ -241,6 +347,24 @@ def look(t, name, fix):
                         rescans[item["id"]] = item.get("title")
                         out["rescan_pending"].append({"id": download, "release": title, "series_id": item["id"], "episodes": len(group)})
                         continue
+                if name == "sonarr" and not item and state == "importBlocked":
+                    try:
+                        match = year_named_episode(t, group, files, real, match_cache)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        out["retry_pending"].append({"id": download, "release": title, "why": "episode matching unavailable"})
+                        continue
+                    if match:
+                        verified_matches.append((download, title, [match]))
+                        continue
+                if name == "sonarr" and named and not sure and len(group) > 1:
+                    try:
+                        pack = verified_season_pack(t, group, files, real, item, match_cache)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        out["retry_pending"].append({"id": download, "release": title, "why": "season pack verification unavailable"})
+                        continue
+                    if pack:
+                        verified_matches.append((download, title, pack))
+                        continue
                 if named and sure:
                     if fix:
                         call(t, name, "/command", "POST", {"name": "ManualImport", "importMode": "auto", "files": [import_item(name, f, download) for f in real]})
@@ -254,6 +378,25 @@ def look(t, name, fix):
             remove += [r["id"] for r in group]
         elif first.get("trackedDownloadStatus") in ("warning", "error") and first.get("status") not in WAITING:
             out["needs_attention"].append({"id": download, "release": title, "state": "%s/%s" % (first.get("status"), state), "why": said[:300]})
+    if verified_matches:
+        counts = collections.Counter(m["episodeIds"][0] for _, _, matches in verified_matches for m in matches)
+        safe = []
+        for download, title, match in verified_matches:
+            if any(counts[m["episodeIds"][0]] != 1 for m in match):
+                out["needs_attention"].append({"id": download, "release": title, "why": "multiple releases match the same episode"})
+            else:
+                safe.append((download, title, match))
+        if safe:
+            active = rescans or any(str(c.get("status")).lower() in ("queued", "started")
+                                    for c in call(t, name, "/command") or ())
+            if active:
+                out["retry_pending"].extend({"id": download, "release": title, "why": "waiting for manager work"}
+                                            for download, title, _ in safe)
+            else:
+                if fix:
+                    call(t, name, "/command", "POST", {"name": "ManualImport", "importMode": "auto",
+                         "files": [m for _, _, matches in safe for m in matches]})
+                out["blocked_sure"].extend(title for _, title, _ in safe)
     if name == "sonarr" and rescans:
         result = schedule_rescan(t, rescans, fix)
         if result:

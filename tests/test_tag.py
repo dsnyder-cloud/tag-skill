@@ -1795,6 +1795,76 @@ class Upkeep(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.cli("activity","--import","NOPE")
 
+    def test_air_year_unknown_series_exact_recovery_and_rejections(self):
+        import mend
+        series={"id":5,"title":"Example Show","year":2001}
+        ep={"id":41,"seriesId":5,"seasonNumber":22,"episodeNumber":3,"airDate":"2023-02-01","hasFile":False}
+        row={"id":21,"downloadId":"d","title":"Example.Show.2023.S22E03.1080p","status":"completed",
+             "trackedDownloadState":"importBlocked","trackedDownloadStatus":"warning"}
+        f={"path":"/downloads/Example.Show.2023.S22E03.1080p.mkv","size":2000000,"quality":{"quality":{"id":1}},
+           "languages":[{"id":1}],"rejections":[{"reason":"Unknown Series"}]}
+        def check(r=row,v=f,ss=None,ee=None):
+            cache={"series":[series] if ss is None else ss,5:[ep] if ee is None else ee}
+            return mend.year_named_episode(tag,[r],[v],[v],cache)
+        self.assertEqual(check()["episodeIds"],[41])
+        self.assertEqual(check()["seriesId"],5)
+        self.assertIsNone(check(r={**row,"seriesId":6}))
+        self.assertIsNone(check(v={**f,"path":"/downloads/Other.Show.2023.S22E03.1080p.mkv"}))
+        self.assertIsNone(check(v={**f,"rejections":[{"reason":"Unknown Series"},{"reason":"Wrong episode"}]}))
+        self.assertIsNone(check(v={**f,"series":{"id":6}}))
+        self.assertIsNone(check(ss=[series,{**series,"id":6}]))
+        self.assertIsNone(check(ee=[{**ep,"airDate":"2022-02-01"}]))
+        self.assertIsNone(check(ee=[{**ep,"hasFile":True}]))
+        self.assertIsNone(check(ee=[{**ep,"episodeNumber":4}]))
+        self.assertIsNone(check(ss=[{**series,"year":2023}]))
+
+        sent=[]; commands=[]
+        def call(t,name,path,method="GET",body=None):
+            if method!="GET":
+                sent.append((method,path,body));return {"id":77}
+            if path in ("/system/status","/config/host"):return {}
+            if path=="/health":return []
+            if path.startswith("/log"):return {"records":[]}
+            if path.startswith("/queue"):return {"records":[row]}
+            if path.startswith("/manualimport"):return [f]
+            if path=="/series":return [series]
+            if path=="/episode?seriesId=5":return [ep]
+            if path=="/command":return commands
+            raise AssertionError(path)
+        with patch.object(mend,"call",side_effect=call):
+            preview=mend.look(tag,"sonarr",False)
+            self.assertEqual(preview["blocked_sure"],[row["title"]])
+            self.assertEqual(sent,[])
+            commands.append({"status":"started"})
+            self.assertEqual(len(mend.look(tag,"sonarr",True)["retry_pending"]),1)
+            self.assertEqual(sent,[])
+            commands.clear()
+            self.assertEqual(mend.look(tag,"sonarr",True)["blocked_sure"],[row["title"]])
+            self.assertEqual(len(sent),1)
+            self.assertEqual(sent[0][2]["files"][0]["episodeIds"],[41])
+
+    def test_partially_imported_pack_requires_every_exact_missing_episode(self):
+        import mend
+        series={"id":5,"title":"Example Show","year":2001}
+        release="Example Show [2001] S07 1080p"
+        eps=[{"id":i,"seriesId":5,"seasonNumber":7,"episodeNumber":i,"hasFile":i==1,"title":title}
+             for i,title in enumerate(("First Day","Second Day","Third Day"),1)]
+        group=[{"episodeId":e["id"],"seriesId":5,"downloadId":"d","status":"completed","title":release} for e in eps]
+        fs=[{"series":series,"episodes":[e],"path":"/downloads/Example.Show.S07E%02d.%s.1080p.mkv"%(e["episodeNumber"],e["title"].replace(" ",".")),
+             "quality":{"quality":{"id":1}},"languages":[{"id":1}],"size":2000000,
+             "rejections":[{"reason":"Episode 7x%02d was not found in the grabbed release: %s"%(e["episodeNumber"],release)}]}
+            for e in eps[1:]]
+        def check(files=fs,rows=group,records=eps):
+            return mend.verified_season_pack(tag,rows,files,files,series,{5:records})
+        self.assertEqual([i["episodeIds"] for i in check()],[[2],[3]])
+        self.assertIsNone(check(files=fs[:1]))
+        self.assertIsNone(check(files=[fs[0],fs[0]]))
+        self.assertIsNone(check(files=[fs[0],{**fs[1],"path":"/downloads/Example.Show.S07E03.Wrong.Title.1080p.mkv"}]))
+        self.assertIsNone(check(files=[fs[0],{**fs[1],"rejections":[{"reason":"Different episode"}]}]))
+        self.assertIsNone(check(records=[eps[0],eps[1],{**eps[2],"hasFile":True}]))
+        self.assertIsNone(check(rows=[group[0],{**group[1],"seriesId":9},group[2]]))
+        self.assertIsNone(check(files=[fs[0],{**fs[1],"size":0}]))
+
     def test_sonarr_missing_database_record_requests_only_targeted_rescan(self):
         import mend
         tag.save_config({"roots":self.roots})
