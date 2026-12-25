@@ -189,6 +189,7 @@ both actions on it. Empty folders and unrelated file types have nothing to do.
 ```sh
 ./run thumbs --folder "/absolute/Clips" --folder "/absolute/Downloads" --save
 ./run thumbs                    # rescan the saved video folders
+./run metadata                  # missing NFOs in the same saved video folders
 ./run photos --folder "/absolute/Photos" --folder "/absolute/Downloads" --save
 ./run photos                    # rescan the saved photo folders
 ./run progress
@@ -197,6 +198,15 @@ both actions on it. Empty folders and unrelated file types have nothing to do.
 Each `--save` replaces that action's complete saved folder list. Without `--save`, explicit
 folders apply only to that run. Both scan subfolders (including ordinary names such as
 `@creator`), skipping hidden, linked, recycle and named NAS system folders such as `@eaDir`.
+
+- **Video metadata:** `./run metadata` recursively creates a same-basename
+  `video.nfo` for settled videos in the saved thumbnail folders, or use repeatable
+  `--folder` for a one-time selection. It reads embedded container tags and
+  filename evidence, records technical details, leaves uncertain fields empty,
+  and never replaces existing NFOs or edits videos. No online lookup. The `nfo`
+  kind switch applies. Schedule this action independently of thumbnails if desired;
+  `--limit N` bounds each folder's new probes per pass. A successful batch refreshes
+  its catalog once through the existing after-run hook; failures retry with backoff.
 
 - **Video thumbnails:** `video.mp4` gets a hidden `.video.mp4.jpg` beside it, a 960 × 540
   JPEG under 500 KB. Tag picks a frame about a tenth of the way in and tries later frames

@@ -27,6 +27,7 @@ import listen
 import mend
 import more
 import photos
+import extra_nfo
 from media_paths import skip_extra_media
 import trailers
 import visual
@@ -1748,7 +1749,7 @@ def execute(roots,mode,target=None,source=None,provider=None,fast=False,workers=
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","photos","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request","activity","trailers","match","replace","kept","auto","undo","inbox"))
+    parser.add_argument("mode",nargs="?",choices=(*MODES,"configure","doctor","install-logo","settings","progress","thumbs","photos","metadata","stop","remove","kinds","managers","listen","setup","upcoming","downloads","tidy","health","library","news","request","activity","trailers","match","replace","kept","auto","undo","inbox"))
     parser.add_argument("--default",choices=MODES)
     parser.add_argument("--movies")
     parser.add_argument("--tv")
@@ -2018,6 +2019,29 @@ def main():
             photos.save_folders(STATE,photo_roots)
         progress=Progress("photos",{"folders":[str(p) for p in photo_roots]},None,kind="-photos")
         return photos.scan(photo_roots,STATE,os.environ.get("TMPDIR") or STATE,thumb_save,thumb_name,progress,args.workers)
+    if args.mode=="metadata":
+        if roots or args.target or args.source or args.default or args.fast or args.save or args.confirm or args.kind:
+            parser.error("metadata takes --folder, --limit and --workers")
+        folders=args.folder or config.get("thumb_folders")
+        if not folders:
+            return {"action":"metadata","setup_required":True,"paths":"Extra video folders (saved by thumbs --save)"}
+        roots_extra=thumb_folders(folders)
+        if any(p.is_relative_to(r) or Path(r).is_relative_to(p) for p in roots_extra for r in (config.get("roots") or {}).values()):
+            parser.error("Metadata folders must be outside the Movies and TV Shows folders")
+        if "nfo" in (config.get("skip") or ()):
+            return {"action":"metadata","skipped":"NFO kind is off"}
+        if args.limit is not None and args.limit<0:
+            parser.error("--limit must be nonnegative")
+        if not shutil.which("ffprobe"):
+            raise ValueError("ffprobe is needed for metadata")
+        dictionary=extra_nfo.load(STATE/"extra-nfo-dictionary.json",{})
+        command=(config.get("auto") or {}).get("after_run")
+        rows=[]
+        for root in roots_extra:
+            key=hashlib.sha256(str(root).encode()).hexdigest()[:16]
+            rows.append(extra_nfo.scan(root,STATE/"extra-nfo"/(key+".json"),dictionary.get(str(root),{}),
+                                       args.limit or 0,args.workers,lambda path:care.after_run(command,path)))
+        return {"action":"metadata","folders":rows}
     if args.mode=="thumbs":
         if roots or args.target or args.source or args.default or args.fast:
             parser.error("thumbs takes only --folder and --save")
@@ -2117,6 +2141,13 @@ if __name__=="__main__":
         result=progress_report()
         if progress_paths("-thumbs")[0].exists():
             result["thumbs"]=progress_report("-thumbs")
+        if (STATE/"extra-nfo").is_dir():
+            result["metadata"]=[]
+            for receipt in sorted((STATE/"extra-nfo").glob("*.json")):
+                try:
+                    row=json.loads(receipt.read_text())
+                    result["metadata"].append({k:v for k,v in row.items() if k!="failures"})
+                except (OSError,ValueError):pass
         if progress_paths("-photos")[0].exists():
             result["photos"]=progress_report("-photos")
         if progress_paths("-priority")[0].exists():
@@ -2162,7 +2193,7 @@ if __name__=="__main__":
         # trailer.mp4 files, so it starts at once whatever else is going and waits only for another trailer download.
         behind="--background" in sys.argv or (sys.argv[1:2]==["markers"] and "--priority" not in sys.argv)
         fetching=sys.argv[1:2]==["trailers"]
-        extra=sys.argv[1] if sys.argv[1:2] in (["thumbs"],["photos"]) else None
+        extra=sys.argv[1] if sys.argv[1:2] in (["thumbs"],["photos"],["metadata"]) else None
         with (STATE/("lock-"+extra if extra else "lock-markers" if behind else "lock-trailers" if fetching else "lock")).open("a") as lock, (STATE/"lock-priority").open("a") as side:
             try:
                 if fetching:
@@ -2201,7 +2232,7 @@ if __name__=="__main__":
             # Whatever keeps its own list of the library is told to look again: after every run but one that only reads.
             # A thumbnail run handles its own per-folder catalog updates, including
             # new videos that already have a thumbnail. Photos stay quiet.
-            idle=result.get("action") in ("photos","thumbs")
+            idle=result.get("action") in ("photos","thumbs","metadata")
             if not idle and (sys.argv[1:2] or [saved().get("default")])[0] not in ("audit","configure","doctor","settings","kept"):
                 # A run for one title says which (TAG_TARGET), so the command can ask for a look at that one folder.
                 aim=next((a.split("=",1)[1] if "=" in a else b for a,b in zip(sys.argv[1:],sys.argv[2:]+[None]) if a=="--target" or a.startswith("--target=")),None)
