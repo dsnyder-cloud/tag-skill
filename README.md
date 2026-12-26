@@ -44,6 +44,12 @@ ones away, and age-restricted trailers need a sign-in. For both you can let Tag 
 you're signed in to ("use my Chrome sign-in for trailers"). That is off unless you ask, because
 the downloads then run under your own account; Tag still tries each trailer without it first. If browser sign-in is inaccessible, Tag pauses the trailer batch, preserves retryable work, and reports the sustained shared failure through its health checks rather than recording each trailer as unavailable.
 
+An explicit quality-only audit of existing trailers (the managed Python entry point
+`tag/scripts/trailer_upgrade.py`, then `--confirm` for bounded batches) checks
+the original resolution and only replaces a verified higher-resolution MP4/M4V.
+It leaves existing NFOs and red-band choices alone, resumes from a local receipt,
+and shares the trailer download lane. `--status` shows aggregate progress.
+
 Once in a while a title has no background picture on any of the three sites. Some players hide
 a title without one, so Tag then saves a plain background that says "No fanart available" in
 its top right corner ([example](docs/no-fanart-example.jpg)), tells you which titles got one,
