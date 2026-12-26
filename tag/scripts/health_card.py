@@ -137,7 +137,7 @@ def headline(p, managers, metrics):
         return "Attention pending", AMBER
     if li.get("paused_since"):
         return "Listener paused", AMBER
-    if any((p.get(k) or {}).get("issues") for k in ("photos", "thumbs", "markers_behind", "priority")) or any(
+    if p.get("issues") or any((p.get(k) or {}).get("issues") for k in ("photos", "thumbs", "markers_behind", "priority")) or any(
             r.get("errors") or r.get("conflicts") or r.get("walk_errors") for r in p.get("metadata", [])):
         return "Scan issues noted", AMBER
     if not li:
@@ -202,6 +202,10 @@ class Card:
         has_ep = bool(ep and number(ep.get("need_markers")) is not None)
         y = self.panel(164 if has_ep else 112)
         self.text((62, y+15), label, 27, TEXT, True)
+        issues = number(record.get("issues")) or 0
+        if issues:
+            state += f"  ·  {count(issues)} issues"
+            color = AMBER
         self.right(938, y+19, state, 21, color, True)
         title = f"{count(done)} / {count(total)} titles" if total is not None else f"{count(done)} titles processed"
         self.text((62, y+51), title, 22, MUTED)
@@ -209,7 +213,7 @@ class Card:
         if record.get("rewritten"):
             made += f"  ·  {count(record['rewritten'])} updated"
         self.right(938, y+51, made, 20, MUTED)
-        self.bar(62, y+86, 876, fr, color)
+        self.bar(62, y+86, 876, fr, status_of(data)[1])
         if fr is not None:
             self.text((WIDTH//2-43, y+65), f"{fr*100:.1f}%", 17, TEXT, True)
         if has_ep:
