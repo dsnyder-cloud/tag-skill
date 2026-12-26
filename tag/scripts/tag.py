@@ -649,20 +649,26 @@ TRAILERS_PER_RUN = 40
 
 def fetch_trailers(app,items,report,rows,progress,limit):
     """Save the trailer each title's details link to, where there is none yet. Runs after details and artwork, before markers."""
-    lane=None
+    lane=normal=None
     if TRAILER_LANE is None:   # one downloader at a time; ./run trailers has the lane already
+        normal=(STATE/"lock-trailer-normal").open("a")
         lane=(STATE/"lock-trailers").open("a")
         try:
-            claim(lane,1)
+            claim(normal,1800)
+            progress.write(force=True,stage="waiting for trailer download lane")
+            claim(lane,1800)
         except OSError:
             lane.close()
-            report["trailers"]={"saved":0,"not_available":[],"waiting":0,"note":"Trailers are being fetched by another run; this run left them to it"}
+            normal.close()
+            report["trailers"]={"saved":0,"not_available":[],"waiting":len(items),"note":"Trailer lane is busy; remaining trailer work waits for the next run"}
             return
     try:
         _fetch_trailers(app,items,report,rows,progress,limit)
     finally:
         if lane:
             lane.close()
+        if normal:
+            normal.close()
 
 
 def _fetch_trailers(app,items,report,rows,progress,limit):
@@ -913,7 +919,7 @@ def progress_paths(kind=""):
 class Progress:
     """A small record of the current run, read by `./run progress` while the run continues."""
     def __init__(self,mode,roots,target,kind=""):
-        self.data={"action":mode,"roots":roots,"target":target,"pid":os.getpid(),"started":time.time(),"stage":"reading folders",
+        self.data={"action":mode,"roots":roots,"target":target,"pid":os.getpid(),"started":time.time(),"stage":"reading folders","trailer_priority_v2":True,
                    "done":0,"total":None,"unchanged":0,"created":0,"issues":0,"current":None,"recent":[]}
         self.last=0
         self.header=False

@@ -48,7 +48,7 @@ An explicit quality-only audit of existing trailers (the managed Python entry po
 `tag/scripts/trailer_upgrade.py`, then `--confirm` for bounded batches) checks
 the original resolution and only replaces a verified higher-resolution MP4/M4V.
 It leaves existing NFOs and red-band choices alone, resumes from a local receipt,
-and shares the trailer download lane. `--status` shows aggregate progress.
+while source checks can run beside the regular scan. Bounded, single-writer upgrades share the download lane and yield to regular trailer batches. `--status` shows aggregate progress, including planned upgrades.
 
 Once in a while a title has no background picture on any of the three sites. Some players hide
 a title without one, so Tag then saves a plain background that says "No fanart available" in

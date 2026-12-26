@@ -24,6 +24,7 @@ import trailers
 
 TARGET_HEIGHT = 1080
 BATCH = 12
+DOWNLOAD_BATCH = 3
 PAUSE = 5
 RETRY = 15 * 60
 MAX_ATTEMPTS = 3
@@ -162,6 +163,7 @@ def summary(state):
     heights = collections.Counter(str(v["old"][1]) for v in state["rows"].values() if v.get("old"))
     return {"inventory_complete": state["inventory_complete"], "scan_errors": state["scan_errors"],
             "total": len(state["rows"]), "status": dict(counts), "original_heights": dict(heights),
+            "planned": sum(bool(v.get("plan")) for v in state["rows"].values() if v["status"] in {"candidate","retry"}),
             "paused": state.get("paused"), "updated": state.get("updated")}
 
 
@@ -214,114 +216,168 @@ def audit_and_upgrade(state, receipt, browser, services, confirm, batch=BATCH):
         save(receipt, state)
     if not confirm or state.get("cooldown_until",0)>time.time():
         return
+    # Discovery is read-only and independent of the library/transfer locks. Plan at
+    # most one small batch per wake, retaining verified candidate links in the receipt.
     done = 0
+    state.pop("paused", None)
     for name, row in state["rows"].items():
-        if row["status"] not in {"candidate", "retry"} or row.get("retry_after", 0) > time.time():
+        if row["status"] not in {"candidate", "retry"} or row.get("retry_after",0)>time.time() or row.get("plan"):
             continue
         if done >= batch:
             break
         p = Path(name)
-        if p.is_symlink() or p.parent.is_symlink() or not p.is_file():
-            row["status"] = "changed_or_missing"
-            save(receipt, state)
-            continue
-        if row.get("multiple"):
-            row["status"]="multiple_trailers_review"
+        if not eligible(p,row):
             save(receipt,state)
             continue
-        if p.suffix.lower() not in {".mp4", ".m4v"}:
-            row["status"] = "non_mp4_review"
-            save(receipt, state)
-            continue
-        # Keep a lane for regular missing-trailer work. Do not start while a full scan holds the main lock.
-        with (tag.STATE / "lock").open("a") as full, (tag.STATE / "lock-trailers").open("a") as lane:
-            try:
-                fcntl.flock(full, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                fcntl.flock(full, fcntl.LOCK_UN)
-                fcntl.flock(lane, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                state["paused"] = "Tag's normal library or trailer run has priority"
-                save(receipt, state)
-                return
-            state.pop("paused", None)
-            done += 1
-            try:
-                if file_version(p) != row["version"]:
-                    row["status"] = "changed_or_missing"
+        done += 1
+        try:
+            nfo = nfo_for(p.parent, row["kind"])
+            link = trailers.nfo_link(nfo) if nfo else None
+            if not link:
+                row["status"]="no_link"
+                continue
+            candidates=[link]
+            checked=set()
+            uncertain=False
+            while candidates:
+                candidate=candidates.pop(0)
+                if candidate in checked:
                     continue
-                nfo = nfo_for(p.parent, row["kind"])
-                link = trailers.nfo_link(nfo) if nfo else None
-                if not link:
-                    row["status"] = "no_link"
-                    continue
-                candidates = [link]
-                checked = set()
-                uncertain = False
-                while candidates:
-                    candidate = candidates.pop(0)
-                    if candidate in checked:
-                        continue
-                    checked.add(candidate)
-                    size, why = source_resolution(candidate)
-                    sign = None
-                    if not size and browser and ("sign-in" in why or "rate-limited" in why):
-                        size, why = source_resolution(candidate, browser)
-                        sign = browser
-                    if not size and ("sign-in" in why or "rate-limited" in why):
-                        state["paused"] = why
-                        row["status"] = "retry"
-                        row["retry_after"] = time.time() + RETRY
-                        state["cooldown_until"]=row["retry_after"]
-                        return
-                    if not size:
+                checked.add(candidate)
+                size,why=source_resolution(candidate)
+                sign=None
+                if not size and browser and ("sign-in" in why or "rate-limited" in why):
+                    size,why=source_resolution(candidate,browser)
+                    sign=browser
+                if not size and ("sign-in" in why or "rate-limited" in why):
+                    state["paused"]=why
+                    row["status"]="retry"
+                    row["retry_after"]=time.time()+RETRY
+                    state["cooldown_until"]=row["retry_after"]
+                    return
+                if not size:
+                    uncertain=True
+                if size and better(size,row["old"]):
+                    row["plan"]={"link":candidate,"size":list(size),"signed":bool(sign)}
+                    row["status"]="candidate"
+                    row.pop("retry_after",None)
+                    break
+                if candidate==link:
+                    try:
+                        candidates.extend(alternate_links(services,nfo,row["kind"],link,row["old"][1]))
+                    except (engine.TagError,OSError,ValueError):
                         uncertain=True
-                    if size and better(size, row["old"]):
-                        with tempfile.TemporaryDirectory(prefix="tag-quality-") as work:
-                            made, reason = trailers.download(candidate, work, browser=sign)
-                            if not made and browser and not sign and any(word in reason.lower() for word in trailers.SIGN_IN):
-                                for item in Path(work).iterdir():
-                                    if item.is_file():
-                                        item.unlink()
-                                made, reason = trailers.download(candidate, work, browser=browser)
-                            if made:
-                                upgraded = list(resolution(made))
-                                if replace_verified(p, made, row["version"], row["old"]):
-                                    row.update(status="upgraded", new=upgraded)
-                                    break
-                            row["status"] = "retry"
-                            row["retry_after"] = time.time() + RETRY
-                            row["attempts"] = row.get("attempts", 0)+1
-                            if row["attempts"] >= MAX_ATTEMPTS:
-                                row["status"] = "upgrade_failed"
-                            if not made and (trailers.browser_access_problem(reason) or any(word in reason.lower() for word in trailers.BLOCKED)):
-                                state["paused"] = "shared source or browser access failure"
-                                state["cooldown_until"]=time.time()+RETRY
-                                return
-                            break
-                    if candidate == link:
-                        try:
-                            candidates.extend(alternate_links(services, nfo, row["kind"], link, row["old"][1]))
-                        except (engine.TagError, OSError, ValueError):
-                            row["status"] = "retry"
-                            row["retry_after"] = time.time() + RETRY
-                            row["attempts"] = row.get("attempts", 0)+1
-                            if row["attempts"] >= MAX_ATTEMPTS:
-                                row["status"] = "source_check_failed"
-                            break
+            else:
+                if uncertain:
+                    retry_row(row,"source_check_failed")
                 else:
-                    if uncertain:
-                        row["attempts"]=row.get("attempts",0)+1
-                        row["status"]="retry" if row["attempts"]<MAX_ATTEMPTS else "source_check_failed"
-                        row["retry_after"]=time.time()+RETRY
-                    else:
-                        row["status"] = "no_better_source"
-            except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
-                row["attempts"] = row.get("attempts", 0)+1
-                row["status"] = "retry" if row["attempts"] < MAX_ATTEMPTS else "upgrade_failed"
-                row["retry_after"] = time.time()+RETRY
+                    row["status"]="no_better_source"
+        except (OSError,subprocess.SubprocessError,ValueError,KeyError,IndexError):
+            retry_row(row,"source_check_failed")
+        finally:
+            save(receipt,state)
+        time.sleep(PAUSE)
+    # Publication is deliberately a single writer. A normal trailer batch signals
+    # intent before claiming the lane, and can run between quality upgrades.
+    done=0
+    for name,row in state["rows"].items():
+        if done>=DOWNLOAD_BATCH:
+            break
+        if row["status"] not in {"candidate","retry"} or row.get("retry_after",0)>time.time() or not row.get("plan"):
+            continue
+        p=Path(name)
+        if not eligible(p,row):
+            save(receipt,state)
+            continue
+        if legacy_full_run():
+            state["paused"]="Source checks continue; waiting for legacy library run to finish before upgrades"
+            save(receipt,state)
+            return
+        with (tag.STATE/"lock-trailer-normal").open("a") as normal,(tag.STATE/"lock-trailers").open("a") as lane:
+            try:
+                fcntl.flock(normal,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                fcntl.flock(lane,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:
+                state["paused"]="Regular trailer downloads have priority; verified upgrades queued"
+                save(receipt,state)
+                return
+            # Release the intent lock once the transfer lane is ours: normal work
+            # can signal intent while this single download finishes.
+            fcntl.flock(normal,fcntl.LOCK_UN)
+            state.pop("paused",None)
+            done+=1
+            try:
+                plan=row["plan"]
+                candidate=trailers.video_link(plan.get("link"))
+                if not candidate or not better(plan["size"],row["old"]):
+                    row.pop("plan",None)
+                    retry_row(row,"upgrade_failed")
+                    continue
+                sign=browser if plan.get("signed") else None
+                with tempfile.TemporaryDirectory(prefix="tag-quality-") as work:
+                    made,reason=trailers.download(candidate,work,browser=sign)
+                    if not made and browser and not sign and any(word in reason.lower() for word in trailers.SIGN_IN):
+                        for item in Path(work).iterdir():
+                            if item.is_file():
+                                item.unlink()
+                        made,reason=trailers.download(candidate,work,browser=browser)
+                    if made:
+                        upgraded=list(resolution(made))
+                        if replace_verified(p,made,row["version"],row["old"]):
+                            row.update(status="upgraded",new=upgraded)
+                            row.pop("plan",None)
+                    if row["status"]!="upgraded":
+                        row.pop("plan",None)
+                        retry_row(row,"upgrade_failed")
+                        if not made and (trailers.browser_access_problem(reason) or any(word in reason.lower() for word in trailers.BLOCKED)):
+                            state["paused"]="shared source or browser access failure"
+                            state["cooldown_until"]=time.time()+RETRY
+                            return
+            except (OSError,subprocess.SubprocessError,ValueError,KeyError,IndexError):
+                row.pop("plan",None)
+                retry_row(row,"upgrade_failed")
             finally:
                 save(receipt,state)
         time.sleep(PAUSE)
+
+
+def retry_row(row, final):
+    row["attempts"]=row.get("attempts",0)+1
+    row["status"]="retry" if row["attempts"]<MAX_ATTEMPTS else final
+    row["retry_after"]=time.time()+RETRY
+
+
+def eligible(p,row):
+    try:
+        if p.is_symlink() or p.parent.is_symlink() or not p.is_file() or file_version(p)!=row["version"]:
+            row["status"]="changed_or_missing"
+            return False
+    except OSError:
+        retry_row(row,"local_probe_failed")
+        return False
+    if row.get("multiple"):
+        row["status"]="multiple_trailers_review"
+        return False
+    if p.suffix.lower() not in {".mp4",".m4v"}:
+        row["status"]="non_mp4_review"
+        return False
+    return True
+
+
+def legacy_full_run():
+    # A previously started version of Tag did not signal priority and would
+    # silently skip its trailer batch if it could not claim the trailer lane.
+    # Only its upgrades wait; even it cannot block read-only source discovery.
+    with (tag.STATE/"lock").open("a") as full:
+        try:
+            fcntl.flock(full,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            try:
+                progress=json.loads((tag.STATE/"progress.json").read_text())
+                return not progress.get("trailer_priority_v2")
+            except (OSError,ValueError):
+                return True
 
 
 def main():
