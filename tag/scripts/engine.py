@@ -510,10 +510,28 @@ def youtube_id(value):
     return str(value) if re.fullmatch(r"[A-Za-z0-9_-]{11}", str(value or "")) else ""
 
 
-def tmdb_videos(videos, kind="Trailer"):
-    """YouTube IDs of TMDB's videos of one kind, official ones first."""
+def red_band(video):
+    return bool(re.search(r"\bred[\s_-]*band\b", str(video.get("name") or ""), re.I))
+
+
+def ranked_tmdb_videos(videos, kind="Trailer"):
+    """Prefer official trailers, then explicitly labelled red-band, then reported resolution."""
     found = [v for v in (videos or {}).get("results") or [] if isinstance(v, dict) and v.get("site") == "YouTube" and v.get("type") == kind and youtube_id(v.get("key"))]
-    return [v["key"] for v in sorted(found, key=lambda v: not v.get("official"))]
+    return sorted(found, key=lambda v: (not v.get("official"), not red_band(v), -number(v.get("size"))))
+
+
+def tmdb_videos(videos, kind="Trailer"):
+    return [v["key"] for v in ranked_tmdb_videos(videos, kind)]
+
+
+def preferred_trailer_link(videos, original):
+    """For an existing NFO, prefer an explicitly official red-band or better-ranked listed trailer.
+    Never substitute an unrelated upload or an unidentified ordinary link."""
+    ranked = [v for v in ranked_tmdb_videos(videos) if v.get("official")]
+    current = next((v for v in ranked if original == "https://www.youtube.com/watch?v=" + v["key"]), None)
+    if ranked and (red_band(ranked[0]) or (current and ranked.index(current) > 0)):
+        return "https://www.youtube.com/watch?v=" + ranked[0]["key"]
+    return original
 
 
 def tvdb_trailers(items):

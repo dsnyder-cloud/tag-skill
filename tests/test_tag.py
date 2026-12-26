@@ -2008,6 +2008,58 @@ class Trailers(unittest.TestCase):
     setUp=Fixture.setUp
     cli=Fixture.cli
 
+    def test_trailer_ranking_prefers_official_red_band_then_hd(self):
+        import engine
+        def row(key, name, size, official=True):
+            return dict(key=key, name=name, size=size, official=official, site="YouTube", type="Trailer")
+        regular = row("abcdefghijk", "Official Trailer", 480)
+        hd = row("abcdefghijL", "Official Trailer HD", 1080)
+        red = row("abcdefghijM", "Official Red-Band Trailer", 720)
+        unofficial = row("abcdefghijN", "Redband Trailer", 1080, False)
+        videos = {"results": [regular, hd, unofficial, red]}
+        base = "https://www.youtube.com/watch?v="
+        self.assertEqual(engine.tmdb_videos(videos), [red["key"], hd["key"], regular["key"], unofficial["key"]])
+        self.assertEqual(engine.preferred_trailer_link(videos, base+regular["key"]), base+red["key"])
+        self.assertEqual(engine.preferred_trailer_link({"results":[regular,hd]}, base+regular["key"]), base+hd["key"])
+        self.assertEqual(engine.preferred_trailer_link({"results":[regular,hd]}, base+"12345678901"), base+"12345678901")
+
+    def test_download_high_resolution_source_converts_incompatible_codecs(self):
+        import trailers
+        calls = []
+        with tempfile.TemporaryDirectory() as work:
+            def run(command, **kwargs):
+                calls.append(command)
+                if command[0] == "yt-dlp":
+                    (Path(work)/"source.mkv").write_bytes(b"source")
+                else:
+                    Path(command[-1]).write_bytes(b"compatible")
+                return types.SimpleNamespace(returncode=0, stderr="", stdout="")
+            with patch.object(trailers, "tools", return_value=("yt-dlp",None)), patch.object(trailers, "probe", return_value=("vp9","opus",100)):
+                made, why = trailers.download("https://youtu.be/abcdefghijk", work, run=run)
+            self.assertEqual(why, "")
+            self.assertEqual(made.read_bytes(), b"compatible")
+            self.assertNotIn("avc1", calls[0][calls[0].index("-f")+1])
+            self.assertIn("height", calls[0][calls[0].index("-S")+1])
+            self.assertIn("libx264", calls[1])
+            self.assertIn("aac", calls[1])
+
+    def test_unavailable_redband_falls_back_to_original_link(self):
+        import trailers
+        calls=[]
+        def get(link,work):
+            calls.append(link)
+            if link.endswith("redband1234"):
+                return None,"Video unavailable"
+            made=Path(work)/"trailer.mp4"; made.write_bytes(b"video")
+            return made,""
+        with patch.object(trailers,"tools",return_value=("yt-dlp",None)):
+            titles=self.titles(1)
+            out=trailers.fetch(titles,tag.STATE,sleep=lambda _:None,get=get,check=lambda p:("h264","aac",100),
+                               prefer=lambda nfo,link:"https://www.youtube.com/watch?v=redband1234")
+            self.assertEqual(len(out["saved"]),1)
+            self.assertEqual(calls,["https://www.youtube.com/watch?v=redband1234","https://www.youtube.com/watch?v=RDwYC3W-Fm0"])
+            self.assertIn("RDwYC3W-Fm0",titles[0][1].read_text())
+
     def test_only_video_site_links_are_followed(self):
         import trailers
         yt="https://www.youtube.com/watch?v=RDwYC3W-Fmc"

@@ -1,7 +1,7 @@
 """Optional: a title's trailer saved beside it as trailer.mp4, from the link its NFO already holds.
 
-The link stays in the NFO. Only YouTube and Vimeo links are followed. The download is H.264 video with AAC sound in
-an MP4, at most 1080p, so it plays everywhere; anything else counts as not available. Nothing is ever replaced."""
+The link stays in the NFO. Only YouTube and Vimeo links are followed. Prefer the best source resolution up to
+1080p, then convert only incompatible codecs to H.264/AAC MP4. Nothing is ever replaced."""
 import json
 import os
 from pathlib import Path
@@ -20,8 +20,8 @@ ACCESS_RETRY = 15 * 60      # a local sign-in failure is not a missing trailer
 PAUSE = 4                  # seconds between downloads, to stay a polite visitor
 LONGEST = 900              # seconds: longer than this is a feature, not a trailer
 BLOCKED = ("sign in to confirm", "not a bot", "http error 429", "too many requests", "rate-limit", "rate limit")
-FORMAT = ("bestvideo[vcodec^=avc1][height<=1080]+bestaudio[acodec^=mp4a]/"
-          "best[vcodec^=avc1][acodec^=mp4a][height<=1080]")
+FORMAT = "bestvideo[height<=1080]+bestaudio/best[height<=1080]"
+FORMAT_SORT = "height,vcodec:h264,acodec:aac"
 
 
 def video_link(text):
@@ -126,7 +126,8 @@ def download(link, work, run=subprocess.run, browser=None):
     program, node = tools()
     command = [program, "--no-playlist", "--no-progress", "--quiet", "--no-warnings", "--ignore-config", "--no-cache-dir",
                "--socket-timeout", "30", "--retries", "2", "--match-filter", "duration<=%d & !is_live" % LONGEST, "--max-filesize", "700M",
-               "-f", FORMAT, "--merge-output-format", "mp4", "-o", str(Path(work) / "trailer.%(ext)s")]
+               "-f", FORMAT, "-S", FORMAT_SORT, "--format-sort-force", "--merge-output-format", "mkv", "--remux-video", "mkv",
+               "-o", str(Path(work) / "source.%(ext)s")]
     if node:
         command += ["--js-runtimes", "node:" + node]
     if browser in BROWSERS:
@@ -135,10 +136,25 @@ def download(link, work, run=subprocess.run, browser=None):
         done = run(command + [link], capture_output=True, text=True, timeout=900)
     except subprocess.TimeoutExpired:
         return None, "the download took too long"
-    made = Path(work) / "trailer.mp4"
-    if done.returncode or not made.is_file() or not made.stat().st_size:
+    source = Path(work) / "source.mkv"
+    if done.returncode or not source.is_file() or not source.stat().st_size:
         said = (done.stderr or done.stdout or "").strip().splitlines()
-        return None, re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*)?(\S+:\s*)?", "", said[-1])[:160] if said else "no H.264 version of 15 minutes or less"
+        return None, re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*)?(\S+:\s*)?", "", said[-1])[:160] if said else "no playable source of 15 minutes or less"
+    made = Path(work) / "trailer.mp4"
+    try:
+        video, audio, seconds = probe(source)
+        if not video or not 5 <= seconds <= LONGEST:
+            return None, "the source was not a playable trailer"
+        convert = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source),
+                   "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy" if video == "h264" else "libx264"]
+        if video != "h264":
+            convert += ["-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "18"]
+        convert += ["-c:a", "copy" if audio in ("aac", None) else "aac", "-movflags", "+faststart", str(made)]
+        finished = run(convert, capture_output=True, text=True, timeout=900)
+        if finished.returncode or not made.is_file() or not made.stat().st_size:
+            return None, "could not create a compatible H.264/AAC trailer"
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None, "could not verify or convert the trailer"
     return made, ""
 
 
@@ -158,7 +174,7 @@ def place(made, folder):
             pass
 
 
-def fetch(titles, state, limit=None, stopped=lambda: False, note=lambda **k: None, sleep=time.sleep, get=download, check=probe, now=time.time, browser=None):
+def fetch(titles, state, limit=None, stopped=lambda: False, note=lambda **k: None, sleep=time.sleep, get=download, check=probe, now=time.time, browser=None, prefer=None):
     """titles: [(title folder, its NFO path)]. Saves each missing trailer its NFO links to. Returns the report part.
     browser: when the site asks for a sign-in or turns downloads away, try again with that browser's sign-in,
     and keep using it for the rest of this run once that was needed twice in a row."""
@@ -212,12 +228,24 @@ def fetch(titles, state, limit=None, stopped=lambda: False, note=lambda **k: Non
             report["waiting"] += 1
             continue
         note(current=Path(folder).name)
+        preferred = prefer(nfo, link) if prefer else link
+        preferred = video_link(preferred) or link
+        def attempt(work, browser=None):
+            result, why = get(preferred, work, browser=browser) if browser else get(preferred, work)
+            # A vanished alternate is not a reason to lose the original. Do not multiply
+            # shared access/refusal errors, and let age-restricted red-band use sign-in first.
+            if not result and preferred != link and not browser_access_problem(why) and not any(word in why.lower() for word in (SIGN_IN if not browser else BLOCKED)):
+                for part in Path(work).iterdir():
+                    if part.is_file():
+                        part.unlink()
+                return get(link, work, browser=browser) if browser else get(link, work)
+            return result, why
         with tempfile.TemporaryDirectory(prefix="tag-trailer-") as work:
-            made, why = get(link, work, browser=browser) if signed[1] else get(link, work)
+            made, why = attempt(work, browser=browser) if signed[1] else attempt(work)
             if not made and browser and not signed[1] and any(word in why.lower() for word in SIGN_IN):
                 for old in Path(work).iterdir():
                     old.unlink()
-                made, again = get(link, work, browser=browser)
+                made, again = attempt(work, browser=browser)
                 why = why if made else again
                 signed[0] = signed[0] + 1 if made else 0
                 signed[1] = signed[0] >= 2

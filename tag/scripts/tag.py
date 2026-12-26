@@ -683,7 +683,20 @@ def _fetch_trailers(app,items,report,rows,progress,limit):
             row.pop("unchanged",None)
             progress.made([saved])
     browser=(saved().get("auto") or {}).get("trailer_sign_in")
-    found=trailers.fetch(titles,STATE,limit,stop_requested,note,browser=browser if browser in trailers.BROWSERS else None)
+    def prefer(nfo, link):
+        # Existing NFO links stay intact. Only match alternate trailers by the title's saved TMDB ID.
+        m=kinds[str(Path(nfo).parent)]
+        try:
+            info=e.read_nfo(Path(nfo),m["media_type"])
+            tmdb_id=info.get("tmdb_id")
+            if tmdb_id:
+                candidates=app.services.tmdb("/"+m["media_type"]+"/"+str(int(tmdb_id))+"/videos")
+                return e.preferred_trailer_link(candidates,link)
+        except (e.TagError,OSError,ValueError):
+            if stop_requested():
+                raise
+        return link
+    found=trailers.fetch(titles,STATE,limit,stop_requested,note,browser=browser if browser in trailers.BROWSERS else None,prefer=prefer)
     report["trailers"]={**found,"saved":len(found["saved"])}
 
 

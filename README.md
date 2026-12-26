@@ -33,7 +33,7 @@ alone. Some examples:
 The first time you use it, the assistant asks which parts you want and sets up only those.
 
 **Trailers, if you want them.** Say "download trailers too" and Tag saves each movie's and
-show's trailer beside it as `trailer.mp4`, from the link already in its details. It is off
+show's trailer beside it as `trailer.mp4`. Official red-band trailers are preferred when listed by the metadata provider, otherwise ordinary trailers; higher reported source resolution breaks ties. For missing trailers Tag can check the saved TMDB ID for a better official alternate without changing the NFO link. Downloads prefer the highest available resolution up to 1080p, converting VP9/AV1 or other incompatible codecs to H.264/AAC MP4 without upscaling. It is off
 unless you ask, takes about 30 to 60 MB a title, and fetches a few dozen per run so a big
 library fills in over some days; "download every missing trailer now" fetches them all in one
 go, beside whatever else Tag is doing. New titles get theirs when they are imported. The link
