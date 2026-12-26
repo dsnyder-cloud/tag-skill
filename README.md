@@ -153,16 +153,21 @@ Terminal to paste its location):
 - "How's it going?" during a run: how far along, how many episodes are left and about when it
   will finish.
 
-  For a ready-to-display live PNG, run `./run health-card --output /path/to/tag-status.png`.
-  It combines current progress bars, title and episode counts, ETA, listener and inbox queues,
-  read-only manager connectivity, file scans and notification/upkeep state. It does not walk
-  media or trigger repairs, and uses the already bundled Pillow dependency. Attach the generated
-  image to a chat rather than reciting the JSON. The existing `progress` command is unchanged.
+  Assistants should use the live `./run progress` results to show a native rich or interactive
+  dashboard in chat whenever the client supports one. Progress bars, title and episode counts,
+  ETA, listener and inbox queues, manager status and scan receipts make useful elements.
+  The design is up to the assistant; it need not match any particular image. Always use actual
+  live data or clearly labelled last-recorded observations, and mark unavailable data as unknown.
 
-  ![Example of a progress report, with made-up numbers](docs/progress-example.svg)
+  As an optional fallback or on request, `./run health-card --output /path/to/tag-status.png`
+  creates a ready-to-display PNG using the bundled Pillow dependency. It combines progress
+  receipts with bounded read-only manager requests and doesn't walk media or trigger repairs.
+  Display a concise text report if the client has no suitable visual capability.
 
-  An assistant that can draw shows progress like this (the numbers here are made up); one
-  that can't uses a text bar.
+  ![Example of a possible progress layout, with made-up numbers](docs/progress-example.svg)
+
+  This is just one illustrative layout; any assistant may use the client's own visualization
+  tools with the real results.
 
 - "Don't do marker work between 6 pm and midnight." Quiet hours; imports are still handled.
 - "Tell me when something goes wrong." Tag runs a command of yours (an email script, a
