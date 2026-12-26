@@ -78,6 +78,8 @@ and existing sidecars are never changed. Images are EXIF-oriented, at most 960 p
 on their long edge, and saved without original metadata. JPEG, PNG, GIF (first
 frame), TIFF, WebP, BMP and supported HEIF/HEIC, AVIF and DNG are scanned; on macOS
 the system decoder is used when Pillow cannot read a modern or raw format.
+Every scan finds new photos and missing thumbnails from the folder listings; each file's size and date is checked once a
+day, so a photo edited under the same name reaches the catalog within a day.
 Hidden and linked files/folders and named NAS system folders are skipped; ordinary `@creator` folders are scanned. A scan defers files modified in the
 last two minutes, reports decode errors, and never deletes thumbnail files.
 

@@ -169,15 +169,22 @@ def save(path,data):
     with os.fdopen(fd,"w") as f:json.dump(data,f,ensure_ascii=False)
     os.replace(p,path)
 def inventory(root):
-    candidates=[];existing=conflicts=total=0;errors=[]
-    for folder,dirs,names in os.walk(root,followlinks=False,onerror=lambda e:errors.append(str(e))):
-        dirs[:]=[d for d in dirs if not skip_extra_media(d) and not Path(folder,d).is_symlink()]
-        lower={n.casefold() for n in names}
+    """Kinds come from the folder listing itself: asking about each file again is a slow round trip on a network share."""
+    candidates=[];existing=conflicts=total=0;errors=[];stack=[Path(root)]
+    while stack:
+        folder=stack.pop()
+        try:
+            with os.scandir(folder) as stream:entries=list(stream)
+        except OSError as err:
+            errors.append(str(err));continue
+        lower={x.name.casefold() for x in entries}
         groups={}
-        for name in names:
-            p=Path(folder,name)
-            if skip_extra_media(name) or p.suffix.lower() not in VIDEO or p.is_symlink():continue
-            total+=1;groups.setdefault(p.stem.casefold(),[]).append(p)
+        for x in entries:
+            if skip_extra_media(x.name) or x.is_symlink():continue
+            p=folder/x.name
+            if x.is_dir(follow_symlinks=False):stack.append(p)
+            elif p.suffix.lower() in VIDEO:
+                total+=1;groups.setdefault(p.stem.casefold(),[]).append(p)
         for stem, group in groups.items():
             if stem+".nfo" in lower:existing+=len(group)
             elif len(group)>1:conflicts+=len(group)

@@ -41,6 +41,15 @@ class ExtraNfo(unittest.TestCase):
                     self.assertEqual(probe.call_count,1)
             self.assertFalse(list(root.rglob("*.tmp")))
 
+    def test_inventory_asks_nothing_per_file(self):
+        with tempfile.TemporaryDirectory(dir=tag.BASE.parents[1]/"tmp" if (tag.BASE.parents[1]/"tmp").is_dir() else None) as tmp:
+            root=Path(tmp).resolve();inner=root/"inner";inner.mkdir()
+            for name in ("a.mp4","a.nfo","b.mp4"):(inner/name).touch()
+            (root/"link.mp4").symlink_to(inner/"b.mp4")
+            with patch.object(Path,"lstat",side_effect=AssertionError("asked")),patch.object(Path,"stat",side_effect=AssertionError("asked")):
+                self.assertEqual(extra_nfo.inventory(root),([inner/"b.mp4"],2,1,0,[]))
+            self.assertEqual(len(extra_nfo.inventory(root/"missing")[4]),1)
+
     def test_cli_uses_saved_folders_and_preserves_nfo_switch(self):
         with tempfile.TemporaryDirectory(dir=tag.BASE.parents[1]/"tmp" if (tag.BASE.parents[1]/"tmp").is_dir() else None) as tmp:
             base=Path(tmp).resolve();root=base/"clips";root.mkdir()

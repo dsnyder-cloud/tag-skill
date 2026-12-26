@@ -89,6 +89,29 @@ class Fixture(unittest.TestCase):
                              [("@creator/nested/portrait.JPG","@creator/nested/.portrait.JPG.jpg","ready"),("fresh.jpg",None,"deferred")])
         self.assertTrue((second/".other.png.jpg").exists())  # never remove a sidecar
 
+    def test_photos_ask_about_each_file_only_once_a_day(self):
+        folder=self.root/"pictures"
+        folder.mkdir()
+        path=folder/"a.png"
+        Image.new("RGB",(100,100),"green").save(path)
+        os.utime(path,(1,1))
+        catalog=self.cli("photos","--folder",str(folder))["catalog"]
+        def row():
+            with sqlite3.connect(catalog) as db:
+                return db.execute("SELECT mtime_ns,status FROM photos").fetchall()
+        os.utime(path,(5,5))
+        self.assertEqual(self.cli("photos","--folder",str(folder))["summary"]["existing"],1)
+        self.assertEqual(row(),[(10**9,"ready")])  # answered from the catalog
+        with sqlite3.connect(catalog) as db:
+            db.execute("UPDATE full_checks SET at=at-90000")
+        self.cli("photos","--folder",str(folder))
+        self.assertEqual(row(),[(5*10**9,"ready")])  # the daily look at every file
+        (folder/".a.png.jpg").unlink()
+        new=folder/"b.png"
+        Image.new("RGB",(100,100),"blue").save(new)
+        os.utime(new,(1,1))
+        self.assertEqual(self.cli("photos","--folder",str(folder))["summary"]["created"],2)  # never waits for the daily look
+
     def test_photos_never_overwrite_unusable_sidecar_or_follow_links(self):
         folder=self.root/"pictures"
         folder.mkdir()

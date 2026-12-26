@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+from types import SimpleNamespace
 
 from PIL import Image, ImageOps
 from media_paths import skip_extra_media
@@ -16,6 +17,7 @@ from media_paths import skip_extra_media
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".gif", ".tif", ".tiff",
               ".webp", ".bmp", ".dng", ".avif"}
 MAX_EDGE = 960
+FULL_CHECK = 86400  # seconds between checks of every photo's size and date; new photos are found on every scan
 
 
 def thumbnail(path, scratch, edge=MAX_EDGE):
@@ -87,7 +89,14 @@ def scan(roots, state, scratch, publish, sidecar_name, progress, workers):
         db.execute("""CREATE TABLE IF NOT EXISTS photos (
             root TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
             thumbnail TEXT, status TEXT NOT NULL, seen INTEGER NOT NULL, PRIMARY KEY(root,path))""")
+        db.execute("CREATE TABLE IF NOT EXISTS full_checks (root TEXT PRIMARY KEY, at REAL NOT NULL)")
         for root in roots:
+            # A photo that is ready and still has its thumbnail beside it needs no question per file, which is a slow
+            # round trip on a network share. Once a day every file is looked at, for photos edited under the same name.
+            last = db.execute("SELECT at FROM full_checks WHERE root=?", (str(root),)).fetchone()
+            full = not last or not 0 <= now - last[0] < FULL_CHECK
+            ready = {} if full else {path: SimpleNamespace(st_size=size, st_mtime_ns=mtime) for path, size, mtime in db.execute(
+                "SELECT path,size,mtime_ns FROM photos WHERE root=? AND status='ready'", (str(root),))}
             stack = [root]
             readable = True
             while stack:
@@ -111,8 +120,12 @@ def scan(roots, state, scratch, publish, sidecar_name, progress, workers):
                             continue
                         if path.suffix.lower() not in EXTENSIONS or not entry.is_file(follow_symlinks=False):
                             continue
-                        source = entry.stat(follow_symlinks=False)
                         other = entries.get(sidecar_name(name))
+                        known = ready.get(str(path.relative_to(root))) if other else None
+                        if known and other.is_file(follow_symlinks=False):
+                            rows.append((path, known, "existing", None))
+                            continue
+                        source = entry.stat(follow_symlinks=False)
                         if other and other.is_file(follow_symlinks=False) and other.stat(follow_symlinks=False).st_size:
                             rows.append((path, source, "existing", None))
                         elif other:
@@ -150,6 +163,8 @@ def scan(roots, state, scratch, publish, sidecar_name, progress, workers):
                         record(path, source, *result)
             if readable:
                 db.execute("DELETE FROM photos WHERE root=? AND seen<>?", (str(root), snapshot))
+                if full:
+                    db.execute("INSERT OR REPLACE INTO full_checks VALUES(?,?)", (str(root), now))
             db.commit()
     progress.write(force=True, stage="finished", total=counters["indexed"], done=counters["indexed"],
                    issues=counters["issues"], current=None)
