@@ -153,6 +153,12 @@ Terminal to paste its location):
 - "How's it going?" during a run: how far along, how many episodes are left and about when it
   will finish.
 
+  For a ready-to-display live PNG, run `./run health-card --output /path/to/tag-status.png`.
+  It combines current progress bars, title and episode counts, ETA, listener and inbox queues,
+  read-only manager connectivity, file scans and notification/upkeep state. It does not walk
+  media or trigger repairs, and uses the already bundled Pillow dependency. Attach the generated
+  image to a chat rather than reciting the JSON. The existing `progress` command is unchanged.
+
   ![Example of a progress report, with made-up numbers](docs/progress-example.svg)
 
   An assistant that can draw shows progress like this (the numbers here are made up); one

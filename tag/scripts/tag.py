@@ -84,10 +84,10 @@ def managers():
     return out
 
 
-def manager_get(name, path):
+def manager_get(name, path, *, timeout=30):
     url, key = managers()[name]
     request = urllib.request.Request(url + path, headers={"X-Api-Key": key, "Accept": "application/json"}, method="GET")
-    with urllib.request.urlopen(request, timeout=30) as answer:
+    with urllib.request.urlopen(request, timeout=timeout) as answer:
         return json.loads(answer.read(64 * 1024 * 1024))
 
 
@@ -117,12 +117,12 @@ def sabnzbd():
     return (url, key) if url and key else None
 
 
-def sabnzbd_get(mode, **query):
+def sabnzbd_get(mode, *, timeout=30, **query):
     if mode not in ("queue", "history", "version", "get_config"):  # reading only
         raise ValueError("Tag only reads from SABnzbd")
     url, key = sabnzbd()
     query = urllib.parse.urlencode({"mode": mode, "output": "json", "apikey": key, **query})
-    with urllib.request.urlopen(urllib.request.Request(url + "/api?" + query, method="GET"), timeout=30) as answer:
+    with urllib.request.urlopen(urllib.request.Request(url + "/api?" + query, method="GET"), timeout=timeout) as answer:
         return json.loads(answer.read(64 * 1024 * 1024))
 
 
@@ -2137,48 +2137,57 @@ def saved_thumbs(folders):
         return {"error":str(err)}
 
 
+def progress_snapshot():
+    """Read the current lanes and listener without waiting for a library run."""
+    result=progress_report()
+    if progress_paths("-thumbs")[0].exists():
+        result["thumbs"]=progress_report("-thumbs")
+    if (STATE/"extra-nfo").is_dir():
+        result["metadata"]=[]
+        for receipt in sorted((STATE/"extra-nfo").glob("*.json")):
+            try:
+                row=json.loads(receipt.read_text())
+                result["metadata"].append({k:v for k,v in row.items() if k!="failures"})
+            except (OSError,ValueError):pass
+    if progress_paths("-photos")[0].exists():
+        result["photos"]=progress_report("-photos")
+    if progress_paths("-priority")[0].exists():
+        side=progress_report("-priority")
+        if side.get("running"):
+            result["priority"]=side   # a new import being handled beside the full run
+    if progress_paths("-trailers")[0].exists():
+        side=progress_report("-trailers")
+        if side.get("running"):
+            result["trailers_run"]=side   # ./run trailers, working beside whatever else is going
+    if progress_paths("-markers")[0].exists():
+        side=progress_report("-markers")
+        if side.get("running"):
+            result["markers_behind"]=side   # one show's markers, made behind everything else; nothing waits for it
+    if (STATE/"listen.json").exists():
+        result["listener"]=listen.status(STATE)
+        if (STATE/"listener-paused").exists():
+            result["listener"]["paused_since"]=(STATE/"listener-paused").read_text().strip()
+    try:   # what the run's first step found in Sonarr and Radarr
+        found=json.loads((STATE/"activity.json").read_text())
+        result["activity"]={"checked":found.get("checked"),"repairs":found.get("repairs"),"problem":found.get("problem"),
+                            "needs_attention":[{"in":name,**row} for name in MANAGERS for row in (found.get(name) or {}).get("needs_attention") or ()]}
+    except (OSError,ValueError):
+        pass
+    if inbox.counts(STATE):
+        result["inbox"]=inbox.counts(STATE)   # left by the listener for an assistant or the person
+    return result
+
+
 if __name__=="__main__":
     os.umask(0o077)
     STATE.mkdir(exist_ok=True)
     if sys.argv[1:]==["progress"]:  # answered without the lock, so a run in progress is not disturbed
-        result=progress_report()
-        if progress_paths("-thumbs")[0].exists():
-            result["thumbs"]=progress_report("-thumbs")
-        if (STATE/"extra-nfo").is_dir():
-            result["metadata"]=[]
-            for receipt in sorted((STATE/"extra-nfo").glob("*.json")):
-                try:
-                    row=json.loads(receipt.read_text())
-                    result["metadata"].append({k:v for k,v in row.items() if k!="failures"})
-                except (OSError,ValueError):pass
-        if progress_paths("-photos")[0].exists():
-            result["photos"]=progress_report("-photos")
-        if progress_paths("-priority")[0].exists():
-            side=progress_report("-priority")
-            if side.get("running"):
-                result["priority"]=side   # a new import being handled beside the full run
-        if progress_paths("-trailers")[0].exists():
-            side=progress_report("-trailers")
-            if side.get("running"):
-                result["trailers_run"]=side   # ./run trailers, working beside whatever else is going
-        if progress_paths("-markers")[0].exists():
-            side=progress_report("-markers")
-            if side.get("running"):
-                result["markers_behind"]=side   # one show's markers, made behind everything else; nothing waits for it
-        if (STATE/"listen.json").exists():
-            result["listener"]=listen.status(STATE)
-            if (STATE/"listener-paused").exists():
-                result["listener"]["paused_since"]=(STATE/"listener-paused").read_text().strip()
-        try:   # what the run's first step found in Sonarr and Radarr
-            found=json.loads((STATE/"activity.json").read_text())
-            result["activity"]={"checked":found.get("checked"),"repairs":found.get("repairs"),"problem":found.get("problem"),
-                                "needs_attention":[{"in":name,**row} for name in MANAGERS for row in (found.get(name) or {}).get("needs_attention") or ()]}
-        except (OSError,ValueError):
-            pass
-        if inbox.counts(STATE):
-            result["inbox"]=inbox.counts(STATE)   # left by the listener for an assistant or the person
-        print(json.dumps(result,ensure_ascii=False,indent=2))
+        print(json.dumps(progress_snapshot(),ensure_ascii=False,indent=2))
         sys.exit(0)
+    if sys.argv[1:2]==["health-card"]:
+        # A standalone read-only path: never enter the media/repair/notification flow below.
+        import health_card
+        sys.exit(health_card.main(sys.modules[__name__], sys.argv[2:]))
     if sys.argv[1:]==["stop"]:  # asks a run to end cleanly before its next title
         (STATE/"stop-request").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))
         print(json.dumps({"stop":"requested","note":"The run ends after the title it is working on"},indent=2))
