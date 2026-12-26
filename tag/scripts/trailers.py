@@ -16,6 +16,7 @@ from xml.etree import ElementTree as ET
 NAME = "trailer.mp4"
 VIDEO = (".mp4", ".mkv", ".mov", ".m4v", ".webm", ".avi")
 RETRY = 7 * 86400          # a trailer that could not be had is asked for again after a week
+ACCESS_RETRY = 15 * 60      # a local sign-in failure is not a missing trailer
 PAUSE = 4                  # seconds between downloads, to stay a polite visitor
 LONGEST = 900              # seconds: longer than this is a feature, not a trailer
 BLOCKED = ("sign in to confirm", "not a bot", "http error 429", "too many requests", "rate-limit", "rate limit")
@@ -89,6 +90,36 @@ BROWSERS = ("chrome", "firefox", "safari", "edge", "brave", "chromium", "vivaldi
 SIGN_IN = BLOCKED + ("sign in", "log in", "login required", "age")   # refusals a signed-in browser gets past
 
 
+def browser_access_problem(reason):
+    """A browser sign-in failure is shared infrastructure, not a missing video."""
+    text = str(reason or "").lower()
+    return any(term in text for term in (
+        "cookies database", "could not copy chrome", "could not copy chromium",
+        "could not decrypt", "keychain", "browser sign-in or filesystem permission denied",
+    ))
+
+
+def health(state):
+    """Read aggregate trailer receipts without opening media or exposing URLs/paths."""
+    try:
+        known = json.loads((Path(state) / "trailers.json").read_text())
+    except (OSError, ValueError):
+        known = {}
+    try:
+        incident = json.loads((Path(state) / "trailer-health.json").read_text())
+    except (OSError, ValueError):
+        incident = {}
+    rows = [v for v in known.values() if isinstance(v, dict)]
+    pending = sum(browser_access_problem(v.get("why")) for v in rows)
+    if pending and not incident:
+        incident = {"problem": "Browser sign-in access is unavailable", "legacy": True}
+    return {"saved": sum(bool(v.get("done")) for v in rows),
+            "no_link": sum(bool(v.get("none")) for v in rows),
+            "failed": sum(bool(v.get("why")) for v in rows),
+            "browser_retry_pending": pending,
+            **incident}
+
+
 def download(link, work, run=subprocess.run, browser=None):
     """The downloaded file's path, or a sentence saying why there is none.
     browser: use that browser's sign-in to the video site (the person's own choice; never on by itself)."""
@@ -145,6 +176,18 @@ def fetch(titles, state, limit=None, stopped=lambda: False, note=lambda **k: Non
         temp = memory.with_suffix(".new")
         temp.write_text(json.dumps(known, ensure_ascii=False))
         temp.replace(memory)
+    health_file = Path(state) / "trailer-health.json"
+    try:
+        incident = json.loads(health_file.read_text())
+    except (OSError, ValueError):
+        incident = {}
+    def keep_health(value):
+        temp = health_file.with_suffix(".new")
+        temp.write_text(json.dumps(value))
+        temp.replace(health_file)
+    if incident.get("problem") and now() < incident.get("retry_after", 0):
+        report["paused"] = incident["problem"]
+        return report
     refused = []
     for folder, nfo in titles:
         if stopped():
@@ -155,7 +198,8 @@ def fetch(titles, state, limit=None, stopped=lambda: False, note=lambda **k: Non
         except OSError:
             continue
         old = known.get(folder) or {}
-        if old.get("nfo") == version and (old.get("done") or old.get("none") or now() - old.get("tried", 0) < RETRY):
+        retry = ACCESS_RETRY if browser_access_problem(old.get("why")) else RETRY
+        if old.get("nfo") == version and (old.get("done") or old.get("none") or now() - old.get("tried", 0) < retry):
             continue   # nothing has changed since Tag last looked
         if has_trailer(folder):
             known[folder] = {"nfo": version, "done": True}
@@ -183,11 +227,25 @@ def fetch(titles, state, limit=None, stopped=lambda: False, note=lambda **k: Non
                 report["signed_in"] = report.get("signed_in", 0) + 1
             elif made:
                 signed[0] = 0
+            if not made and browser and browser_access_problem(why):
+                # Do not turn one local permissions incident into dozens of permanent title failures.
+                known[folder] = {"nfo": version, "tried": now(), "why": "Browser sign-in or filesystem permission denied"}
+                incident = {"problem": "Browser sign-in access is unavailable",
+                            "since": incident.get("since", now()), "last_failed": now(),
+                            "attempts": incident.get("attempts", 0) + 1, "retry_after": now() + ACCESS_RETRY}
+                keep_health(incident)
+                remember()
+                report["paused"] = incident["problem"]
+                report["waiting"] += 1
+                break
             if made:
                 video, audio, seconds = check(made)
                 if video != "h264" or audio not in ("aac", None) or not 5 <= seconds <= LONGEST:
                     made, why = None, "the download was not a playable H.264 trailer"
             if made and place(made, folder):
+                if incident.get("problem") and (signed[0] or signed[1]):
+                    incident = {"last_recovered": now()}
+                    keep_health(incident)
                 report["saved"].append(str(Path(folder) / NAME))
                 known[folder] = {"nfo": version, "done": True}
                 note(saved=str(Path(folder) / NAME))
@@ -206,6 +264,6 @@ def fetch(titles, state, limit=None, stopped=lambda: False, note=lambda **k: Non
             break
         sleep(PAUSE)
     remember()
-    if report["waiting"]:
+    if report["waiting"] and limit is not None and not report.get("paused"):
         report["note"] = "%d more trailer(s) are left for the next run (at most %d a run; ./run trailers fetches them all now)" % (report["waiting"], limit)
     return report

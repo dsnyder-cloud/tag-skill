@@ -2090,6 +2090,42 @@ class Trailers(unittest.TestCase):
         self.assertEqual(self.cli("auto","--trailer-sign-in","chrome")["auto"]["trailer_sign_in"],"chrome")
         self.assertEqual(self.cli("auto","--trailer-sign-in","off")["auto"]["trailer_sign_in"],"off")
 
+    def test_browser_denial_pauses_and_retries_without_weekly_cache(self):
+        import trailers
+        now = [10000]
+        blocked = [True]
+        calls = []
+        def get(link, work, browser=None):
+            calls.append(browser)
+            if not browser:
+                return None, "Sign in to confirm you're not a bot"
+            if blocked[0]:
+                return None, "could not find chrome cookies database"
+            made = Path(work) / "trailer.mp4"
+            made.write_bytes(b"video")
+            return made, ""
+        titles = self.titles(3)
+        memory = tag.STATE / "trailers.json"
+        memory.write_text(json.dumps({str(titles[0][0]): {"nfo": str(titles[0][1].stat().st_mtime_ns),
+                  "tried": now[0] - 1000, "why": "could not find chrome cookies database"}}))
+        def run():
+            return trailers.fetch(titles, tag.STATE, sleep=lambda _:None, get=get,
+                                  check=lambda p:("h264","aac",120), now=lambda:now[0], browser="chrome")
+        with patch.object(trailers, "tools", return_value=("yt-dlp",None)):
+            self.assertEqual(trailers.health(tag.STATE)["browser_retry_pending"],1)
+            self.assertIn("paused", run())
+            self.assertEqual(calls, [None,"chrome"])
+            self.assertEqual(trailers.health(tag.STATE)["attempts"],1)
+            self.assertIn("paused", run())
+            self.assertEqual(len(calls),2)
+            now[0] += trailers.ACCESS_RETRY + 1
+            blocked[0] = False
+            self.assertEqual(len(run()["saved"]),3)
+            health = trailers.health(tag.STATE)
+            self.assertNotIn("problem", health)
+            self.assertEqual(health["browser_retry_pending"],0)
+            self.assertEqual(health["saved"],3)
+
     def test_three_refusals_pause_the_rest(self):
         import trailers
         asked=[]

@@ -42,7 +42,7 @@ never replaced. Run `./trailer-tools-mac.sh` once to add the downloader (and aga
 arriving: it updates it). After several dozen downloads in a day YouTube tends to turn further
 ones away, and age-restricted trailers need a sign-in. For both you can let Tag use a browser
 you're signed in to ("use my Chrome sign-in for trailers"). That is off unless you ask, because
-the downloads then run under your own account; Tag still tries each trailer without it first.
+the downloads then run under your own account; Tag still tries each trailer without it first. If browser sign-in is inaccessible, Tag pauses the trailer batch, preserves retryable work, and reports the sustained shared failure through its health checks rather than recording each trailer as unavailable.
 
 Once in a while a title has no background picture on any of the three sites. Some players hide
 a title without one, so Tag then saves a plain background that says "No fanart available" in

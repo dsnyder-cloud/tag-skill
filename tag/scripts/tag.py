@@ -2155,6 +2155,8 @@ def progress_snapshot():
         side=progress_report("-priority")
         if side.get("running"):
             result["priority"]=side   # a new import being handled beside the full run
+    if "trailer" in (saved().get("extras") or ()):
+        result["trailer_health"]=trailers.health(STATE)
     if progress_paths("-trailers")[0].exists():
         side=progress_report("-trailers")
         if side.get("running"):

@@ -135,6 +135,8 @@ def headline(p, managers, metrics):
     if (ib.get("for_the_person") or ib.get("waiting") or metrics.get("retrying")
             or any(m.get("blocked", 0) or m.get("warnings", 0) for m in managers.values())):
         return "Attention pending", AMBER
+    if (p.get("trailer_health") or {}).get("problem"):
+        return "Trailer sign-in blocked", AMBER
     if li.get("paused_since"):
         return "Listener paused", AMBER
     if p.get("issues") or any((p.get(k) or {}).get("issues") for k in ("photos", "thumbs", "markers_behind", "priority")) or any(

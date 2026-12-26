@@ -16,6 +16,7 @@ import time
 
 import care
 import inbox
+import trailers
 
 SETTLE = 90        # seconds to wait after an import before working on the folder
 RETRY = 300        # wait before trying a folder again (another run is going, the share is away, the file is new)
@@ -168,6 +169,14 @@ class Listener:
                 if any(root == place or root.startswith(place + "/") for root in roots):
                     known[place] = address
             self.save()
+        # An optional trailer fetch can fail independently of details/artwork.
+        try:
+            trailer_enabled = "trailer" in (json.loads((self.state / "local.json").read_text()).get("extras") or ())
+        except (OSError, ValueError):
+            trailer_enabled = False
+        if trailer_enabled:
+            trailer_status = trailers.health(self.state)
+            self.health_check("trailers", "Trailer downloads", trailer_status.get("problem"))
         self.mend()
         if self.settings().get("upkeep"):
             self.look_after()
